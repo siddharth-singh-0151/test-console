@@ -1,0 +1,583 @@
+import { action, api, view, badge, breadcrumb, coverageBar, downloadCsv, duration, field, formData, h, metricCard, pct, secretBox, span, tags, toast, when } from "./core.js";
+
+const TYPES = { manual: "Manual check", screenshot: "Screenshot comparison", playwright: "Playwright", automated: "Other automated" };
+const COVERAGE = { automated: "automated", partial: "partial", manual: "manual" };
+const LAST = { passed: "passed", failed: "failed", skipped: "skipped", notrun: "not run" };
+const splitTags = (s) => (s || "").split(/[\s,]+/).filter(Boolean);
+const lines = (s) => (s || "").split("\n").map((l) => l.trim()).filter(Boolean);
+const NO_FEATURE = "(no page or feature)";
+
+export async function appView(appId, tab) {
+  const mount = view();
+  const app = await api(`console/applications/${appId}`);
+  const tabs = h("div", { class: "tabs" }, [
+    ["cases", "Cases and coverage"],
+    ["profiles", "Profiles and schedules"],
+    ["runs", "Run history"],
+    ["builds", "Builds"],
+    ["settings", "Settings"]
+  ].map(([id, label]) => h("a", { href: `#/apps/${appId}/${id}`, class: tab === id ? "active" : "" }, label)));
+  
+  const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  mount(
+    breadcrumb(h("a", { href: "#/" }, "Applications"), h("span", {}, app.name)),
+    h("div", { class: "eyebrow" }, "APPLICATION"),
+    h("h1", {}, app.name),
+    h("div", { class: "row small muted mt6", style: "gap: 16px;" },
+      app.repoUrl ? h("span", { class: "mono" }, `repo: ${app.repoUrl}${app.defaultRef ? ` @ ${app.defaultRef}` : ""}`) : h("span", { class: "mono" }, "no repository"),
+      app.targetUrl ? h("span", { class: "mono" }, `site: ${app.targetUrl}`) : null,
+      app.owner ? h("span", {}, `owner: ${app.owner}`) : null),
+    tabs,
+    body);
+    
+  const views = { cases: casesTab, profiles: profilesTab, runs: runsTab, builds: buildsTab, settings: settingsTab };
+  const content = [await views[tab](app)].flat(Infinity);
+  if (mount.current()) body.replaceChildren(...content);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cases and coverage: Synapse's dashboard view (pages, coverage, last result), across run history.
+
+async function casesTab(app) {
+  const countEl = h("span", { class: "case-count" });
+  const groupsEl = h("div");
+  let filtered = [];
+  let groupNames = [];
+  const toolbar = h("div", { class: "row small muted", style: "margin: 14px 0 10px;" },
+    countEl,
+    h("span", { class: "spacer" }),
+    h("button", { type: "button", onclick: () => { touch(); for (const k of groupNames) open.add(k); render(); } }, "Expand all"),
+    h("button", { type: "button", onclick: () => { touch(); open.clear(); render(); } }, "Collapse all"),
+    h("button", { type: "button", onclick: () => exportCsv(filtered) }, "Export CSV"));
+    
+  const list = h("div", {}, toolbar, groupsEl);
+  const summary = h("div", { class: "card" });
+  let all = [];
+  let totals = {};
+  const open = new Set();
+  let touched = false;
+  let shownOpen = new Set();
+  const touch = () => { if (!touched) { touched = true; for (const n of shownOpen) open.add(n); } };
+
+  const q = h("input", { type: "search", placeholder: "Search ID, title, key or tag…", size: 28, "aria-label": "Search cases" });
+  const sel = (name, label, options) => field(label, h("select", { name, "aria-label": label }, h("option", { value: "" }, "All"),
+    Object.entries(options).map(([v, l]) => h("option", { value: v }, l))));
+    
+  const typeF = sel("type", "Type", TYPES);
+  const featureSel = h("select", { name: "feature", "aria-label": "Page or feature" });
+  const featureF = field("Page or feature", featureSel);
+  const prioF = sel("priority", "Priority", { P0: "P0", P1: "P1", P2: "P2", none: "none" });
+  const covF = sel("coverage", "Coverage", COVERAGE);
+  const lastF = sel("last", "Last result", LAST);
+  const tagIn = h("input", { name: "tag", placeholder: "smoke", size: 10, "aria-label": "Tag" });
+  const clearFiltersBtn = h("button", { type: "button", class: "small", onclick: () => {
+    q.value = ""; tagIn.value = "";
+    for (const f of [typeF, featureF, prioF, covF, lastF]) f.querySelector("select").value = "";
+    render();
+  } }, "Clear filters");
+
+  const filters = h("form", { class: "inline filters", onsubmit: (e) => e.preventDefault() },
+    field("Search", q), typeF, featureF, prioF, covF, lastF, field("Tag", tagIn), clearFiltersBtn);
+    
+  const value = (f) => f.querySelector("select,input").value;
+
+  const match = (c) => {
+    const text = q.value.trim().toLowerCase();
+    const tag = tagIn.value.trim().replace(/^@/, "").toLowerCase();
+    const prio = value(prioF);
+    const last = value(lastF);
+    return (!text || [c.ref || "", c.title, c.key || "", ...c.tags].some((v) => v.toLowerCase().includes(text))) &&
+      (!value(typeF) || c.type === value(typeF)) &&
+      (!featureSel.value || (c.feature || NO_FEATURE) === featureSel.value) &&
+      (!prio || (prio === "none" ? !c.priority : c.priority === prio)) &&
+      (!value(covF) || c.coverage === value(covF)) &&
+      (!last || (last === "notrun" ? !c.lastResult : c.lastResult?.status === last)) &&
+      (!tag || c.tags.includes(tag));
+  };
+
+  const stats = (cases) => {
+    const s = { cases: cases.length, automated: 0, partial: 0, manual: 0, passed: 0, failed: 0, skipped: 0 };
+    for (const c of cases) {
+      s[c.coverage]++;
+      if (c.lastResult) s[c.lastResult.status]++;
+    }
+    return s;
+  };
+
+  const lastCell = (c) => c.lastResult
+    ? h("a", { href: `#/runs/${c.lastResult.runId}`, title: when(c.lastResult.at) }, badge(c.lastResult.status))
+    : h("span", { class: "small muted" }, c.coverage === "partial" ? "never linked" : "not run");
+
+  const table = (cases) => h("table", { class: "cases" },
+    h("tr", {}, ["ID", "Title", "Type", "Priority", "Coverage", "Last result", "Tags"].map((t) => h("th", {}, t))),
+    cases.map((c) => h("tr", {},
+      h("td", { class: "mono nowrap" }, c.ref || "—"),
+      h("td", {}, h("a", { href: `#/cases/${c.id}` }, c.title), c.key ? h("div", { class: "small muted mono" }, c.key) : null),
+      h("td", { class: "small nowrap" }, TYPES[c.type], c.type === "screenshot" && !c.hasBaseline ? h("div", {}, badge("no_baseline")) : null),
+      h("td", { class: "small" }, c.priority ? h("span", { class: "tag" }, c.priority) : "—"),
+      h("td", {}, badge(c.coverage)),
+      h("td", {}, lastCell(c)),
+      h("td", {}, tags(c.tags.filter((t) => !t.startsWith("layer:") && !t.startsWith("area:")).slice(0, 4))))));
+
+  const render = () => {
+    filtered = all.filter(match);
+    const groups = new Map();
+    for (const c of filtered) {
+      const k = c.feature || NO_FEATURE;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(c);
+    }
+    const defaultOpen = !touched && filtered.length <= 150;
+    shownOpen = new Set();
+    const nodes = [...groups.entries()].map(([name, cases]) => {
+      const s = stats(cases);
+      const isOpen = defaultOpen || open.has(name);
+      const bodyEl = h("div", { class: "group-body" });
+      if (isOpen) { bodyEl.append(table(cases)); shownOpen.add(name); }
+      const prio = [...new Set(cases.map((c) => c.priority).filter(Boolean))].sort().join("/");
+      const head = h("button", { type: "button", class: "group-head", "aria-expanded": String(isOpen), onclick: () => {
+        touch();
+        const opening = !bodyEl.childElementCount;
+        if (opening) { bodyEl.append(table(cases)); open.add(name); shownOpen.add(name); }
+        else { bodyEl.replaceChildren(); open.delete(name); shownOpen.delete(name); }
+        head.setAttribute("aria-expanded", String(opening));
+      } },
+        h("span", { class: "chev" }),
+        h("strong", {}, name),
+        prio ? h("span", { class: "tag" }, prio) : null,
+        h("span", { class: "small muted" }, `${s.cases} cases · ${s.automated} automated · ${s.partial} partial · ${s.manual} manual`),
+        s.failed ? h("span", { class: "small" }, badge("failed"), ` ${s.failed}`) : null,
+        h("span", { class: "spacer" }),
+        coverageBar(s));
+      return h("div", { class: "group" }, head, bodyEl);
+    });
+    groupNames = [...groups.keys()];
+    countEl.textContent = `${filtered.length.toLocaleString()} of ${all.length.toLocaleString()} cases`;
+    groupsEl.replaceChildren(
+      ...(nodes.length ? nodes : [h("p", { class: "card muted" }, all.length ? "No cases match these filters." : "No cases yet. Import a catalogue, a Playwright list or a CSV below, or add a case.")]));
+  };
+
+  const exportCsv = (cases) => downloadCsv(`${app.name}-cases.csv`, [
+    ["id", "case_id", "feature", "priority", "title", "type", "coverage", "last_result", "last_run", "key", "tags"],
+    ...cases.map((c) => [c.id, c.ref || "", c.feature, c.priority || "", c.title, c.type, c.coverage,
+      c.lastResult?.status || "", c.lastResult?.runId || "", c.key || "", c.tags.join(" ")]),
+  ]);
+
+  const renderSummary = () => {
+    const t = totals;
+    const share = (n) => (t.cases ? `${Math.round((n / t.cases) * 100)}%` : "0%");
+    summary.replaceChildren(
+      h("div", { class: "row" },
+        h("strong", { style: "font-size: 15px;" }, `${(t.cases || 0).toLocaleString()} cases`),
+        h("span", {}, badge("automated"), ` ${t.automated} (${share(t.automated)})`),
+        h("span", {}, badge("partial"), ` ${t.partial}`),
+        h("span", {}, badge("manual"), ` ${t.manual}`),
+        h("span", { class: "spacer" }),
+        coverageBar(t, "wide")),
+      h("div", { class: "row small muted mt6" },
+        "Last results:",
+        h("span", {}, badge("passed"), ` ${t.passed}`),
+        h("span", {}, badge("failed"), ` ${t.failed}`),
+        h("span", {}, badge("skipped"), ` ${t.skipped}`),
+        h("span", {}, `${t.notRun} not run`)),
+      h("p", { class: "small muted mt6" },
+        "Automated: an agent result has linked to the case by ID or key. Partial: automated case not yet run/linked. Manual: checked by a person."));
+  };
+
+  async function load() {
+    const data = await api(`console/applications/${app.id}/cases`);
+    all = data.cases;
+    totals = data.totals;
+    const features = [...new Set(all.map((c) => c.feature || NO_FEATURE))].sort((a, b) => (a === NO_FEATURE) - (b === NO_FEATURE) || a.localeCompare(b));
+    const current = featureSel.value;
+    featureSel.replaceChildren(h("option", { value: "" }, "All"), ...features.map((f) => h("option", { value: f, selected: f === current }, f)));
+    renderSummary();
+    render();
+  }
+  let timer = null;
+  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(render, 150); });
+  tagIn.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(render, 150); });
+  filters.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") render(); });
+  await load();
+
+  return [
+    summary,
+    filters,
+    list,
+    h("h2", {}, "Import cases"),
+    importCards(app, load),
+    h("h2", {}, "Add a case"),
+    h("div", { class: "card" }, caseForm(app, load, all))
+  ];
+}
+
+function importCards(app, reload) {
+  const catFiles = h("input", { type: "file", accept: ".yaml,.yml,text/yaml", multiple: true });
+  const catOut = h("div", { class: "small mt6" });
+  const importCat = h("button", { onclick: action(async () => {
+    const files = [...catFiles.files];
+    if (!files.length) throw new Error("Choose one or more catalogue .yaml files first");
+    const sum = { created: 0, updated: 0, unchanged: 0, missing: 0 };
+    const problems = [];
+    let done = 0;
+    for (const file of files) {
+      catOut.textContent = `Importing ${file.name} (${done + 1} of ${files.length})…`;
+      try {
+        const r = await api(`console/applications/${app.id}/import/catalogue`, { method: "POST", body: await file.text(), headers: { "Content-Type": "text/yaml" } });
+        for (const k of Object.keys(sum)) sum[k] += r[k];
+        done++;
+      } catch (err) {
+        problems.push(`${file.name}: ${err.message}`);
+      }
+    }
+    catOut.replaceChildren(h("div", {}, `${done} of ${files.length} files imported: ${sum.created} new, ${sum.updated} updated, ${sum.unchanged} unchanged` +
+      (sum.missing ? `, ${sum.missing} cases in the console are no longer in their file (kept)` : "")),
+      ...problems.map((p) => h("div", { class: "error-box mt6" }, p)));
+    await reload();
+  }) }, "Import catalogue");
+
+  const pwFile = h("input", { type: "file", accept: ".json,application/json" });
+  const csvFile = h("input", { type: "file", accept: ".csv,text/csv" });
+  const importPw = h("button", { onclick: action(async () => {
+    const file = pwFile.files[0]; if (!file) throw new Error("Choose the JSON file first");
+    let json; try { json = JSON.parse(await file.text()); } catch { throw new Error("That file is not JSON"); }
+    const r = await api(`console/applications/${app.id}/import/playwright`, { method: "POST", json });
+    toast(`Playwright import: ${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged`); await reload();
+  }) }, "Import Playwright list");
+  
+  const importCsv = h("button", { onclick: action(async () => {
+    const file = csvFile.files[0]; if (!file) throw new Error("Choose the CSV file first");
+    const r = await api(`console/applications/${app.id}/import/csv`, { method: "POST", body: await file.text(), headers: { "Content-Type": "text/csv" } });
+    toast(`CSV import: ${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged`); await reload();
+  }) }, "Import manual checks");
+
+  return h("div", { class: "grid" },
+    h("div", { class: "card" },
+      h("h3", {}, "Case catalogue (Synapse YAML)"),
+      h("p", { class: "small muted" }, "Select the files in ", h("span", { class: "mono" }, "testcases/cases/"), " (one per page). Each case keeps its ID, page, priority, steps and expected result; its layers decide the type. Tests reporting the ID with ",
+        h("span", { class: "mono" }, "qaTag('CS-001')"), " link to the case."),
+      catFiles, " ", importCat, catOut),
+    h("div", { class: "card" },
+      h("h3", {}, "From a Playwright project"),
+      h("p", { class: "small muted" }, "In the test project run ", h("span", { class: "mono" }, "npx playwright test --list --reporter=json > tests.json"),
+        " and upload tests.json. Each test becomes a Playwright case keyed by file › title path."),
+      pwFile, " ", importPw),
+    h("div", { class: "card" },
+      h("h3", {}, "Manual checks from CSV"),
+      h("p", { class: "small muted" }, "A header row with title, steps and tags columns. Re-importing a title updates its steps and adds tags."),
+      csvFile, " ", importCsv));
+}
+
+function featureList(id, cases) {
+  return h("datalist", { id }, [...new Set(cases.map((c) => c.feature).filter(Boolean))].sort().map((f) => h("option", { value: f })));
+}
+
+function caseForm(app, reload, cases) {
+  const typeSel = h("select", { name: "type" }, Object.entries(TYPES).map(([v, l]) => h("option", { value: v }, l)));
+  const shotFields = h("div", { class: "row", hidden: true },
+    field("Screenshot file name", h("input", { name: "screenshotName", placeholder: "screenshot.png" })),
+    field("Allowed difference (%)", h("input", { name: "thresholdPct", type: "number", step: "0.01", min: "0", max: "100", placeholder: "0.1" })));
+  const keyField = field("Key, if tests don't report the case ID (file › title path, or the name the runner reports)", h("input", { name: "key", class: "mono", placeholder: "login.spec.ts › Login › works" }));
+  const sync = () => { shotFields.hidden = typeSel.value !== "screenshot"; keyField.hidden = typeSel.value === "manual"; };
+  typeSel.addEventListener("change", sync);
+  const form = h("form", { class: "stack", onsubmit: action(async (e) => {
+    const f = formData(e.target);
+    const json = { type: f.type, ref: f.ref || null, title: f.title, feature: f.feature, priority: f.priority || null,
+      key: f.type === "manual" ? undefined : f.key || null, description: f.description, steps: f.steps, expected: f.expected,
+      scriptRef: f.scriptRef, tags: splitTags(f.tags) };
+    if (f.type === "screenshot") {
+      if (f.screenshotName) json.screenshotName = f.screenshotName;
+      if (f.thresholdPct !== undefined) json.diffThreshold = f.thresholdPct / 100;
+    }
+    await api(`console/applications/${app.id}/cases`, { method: "POST", json });
+    toast("Case added"); e.target.reset(); sync(); await reload();
+  }) },
+    h("div", { class: "row" },
+      field("Type", typeSel),
+      field("Case ID", h("input", { name: "ref", class: "mono", placeholder: "CS-001", size: 10 })),
+      field("Page or feature", h("input", { name: "feature", list: "features-new", placeholder: "Collection Status" })), featureList("features-new", cases),
+      field("Priority", h("select", { name: "priority" }, h("option", { value: "" }, "none"), ["P0", "P1", "P2"].map((p) => h("option", { value: p }, p))))),
+    field("Title", h("input", { name: "title", required: true })), keyField,
+    field("Description", h("textarea", { name: "description" })),
+    field("Steps", h("textarea", { name: "steps" })),
+    field("Expected result", h("textarea", { name: "expected" })),
+    field("Script reference", h("input", { name: "scriptRef", placeholder: "login.spec.ts:12" })),
+    field("Tags (space or comma separated; smoke for the simple profile, component:<name> for components)", h("input", { name: "tags", placeholder: "smoke component:auth" })),
+    shotFields,
+    h("div", {}, h("button", { class: "primary" }, "Add case")));
+  sync();
+  return form;
+}
+
+// ---------------------------------------------------------------------------------------------
+
+async function profilesTab(app) {
+  const [{ profiles }, { schedules }] = await Promise.all([
+    api(`console/applications/${app.id}/profiles`), api(`console/applications/${app.id}/schedules`)]);
+  const reload = () => appView(app.id, "profiles");
+  
+  const cards = profiles.map((p) => {
+    const mine = schedules.filter((s) => s.profileId === p.id);
+    const pool = h("input", { value: "default", size: 10, "aria-label": "Agent pool" });
+    const ref = h("input", { placeholder: app.defaultRef || "default branch", size: 12, "aria-label": "Branch" });
+    const site = h("input", { placeholder: app.targetUrl || "site address (optional)", size: 28, "aria-label": "Site under test" });
+    const runAgent = h("button", { class: "primary", onclick: action(async () => {
+      const run = await api(`console/profiles/${p.id}/runs`, { method: "POST", json: { kind: "agent", pool: pool.value, ref: ref.value || null, targetUrl: site.value.trim() || null } });
+      location.hash = `#/runs/${run.id}`;
+    }) }, "Run on an agent");
+    const runManual = h("button", { disabled: !p.manualCases, onclick: action(async () => {
+      const run = await api(`console/profiles/${p.id}/runs`, { method: "POST", json: { kind: "manual", targetUrl: site.value.trim() || null } });
+      location.hash = `#/runs/${run.id}`;
+    }) }, `Start manual checks (${p.manualCases})`);
+    
+    const addSchedule = h("form", { class: "inline", onsubmit: action(async (e) => {
+      const f = formData(e.target);
+      await api(`console/profiles/${p.id}/schedules`, { method: "POST", json: { cron: f.cron, pool: f.pool || "default", ref: f.ref || null } });
+      toast("Schedule added"); reload();
+    }) },
+      field("Cron (UTC)", h("input", { name: "cron", required: true, placeholder: "0 2 * * *", class: "mono", size: 14 })),
+      field("Agent pool", h("input", { name: "pool", placeholder: "default", size: 10 })),
+      field("Branch", h("input", { name: "ref", placeholder: app.defaultRef || "default", size: 10 })),
+      h("button", {}, "Add schedule"));
+      
+    const what = p.kind === "comprehensive" ? "all cases" : [p.tag ? `cases tagged ${p.tag}` : null, p.paths.length ? `tests in ${p.paths.join(", ")}` : null].filter(Boolean).join(" and ");
+    const runner = p.mode === "playwright"
+      ? `Playwright${p.tag && p.kind === "simple" ? ` --grep @${p.tag}` : ""}${p.paths.length ? ` ${p.paths.join(" ")}` : ""}`
+      : h("span", { class: "mono" }, p.command);
+      
+    return h("div", { class: "card" },
+      h("div", { class: "row" },
+        h("strong", { style: "font-size: 16px;" }, p.name),
+        h("span", { class: "tag" }, p.kind),
+        h("span", { class: "small muted" }, what, " · ", runner, ` · timeout ${p.timeoutMinutes} min · ${p.automatedCases} automated, ${p.manualCases} manual`),
+        h("span", { class: "spacer" }),
+        h("button", { class: "danger", onclick: action(async () => {
+          if (!confirm(`Delete profile ${p.name} and its schedules?`)) return;
+          await api(`console/profiles/${p.id}`, { method: "DELETE" }); reload();
+        }) }, "Delete")),
+      h("div", { class: "row mt8", style: "background: var(--bloo-ink-2); padding: 12px 14px; border-radius: var(--bloo-radius-md); border: 1px solid var(--bloo-rule);" },
+        runAgent, "pool", pool, "branch", ref, "site", site, runManual),
+      h("h3", {}, "Schedules"),
+      mine.length ? h("table", {}, h("tr", {}, ["Cron (UTC)", "Pool", "Branch", "Next run", "Last run", ""].map((t) => h("th", {}, t))),
+        mine.map((s) => h("tr", {},
+          h("td", { class: "mono" }, s.cron),
+          h("td", {}, s.pool),
+          h("td", {}, s.ref || app.defaultRef || "default"),
+          h("td", {}, s.enabled ? when(s.nextRunAt) : "paused"),
+          h("td", {}, when(s.lastRunAt)),
+          h("td", {},
+            h("button", { onclick: action(async () => {
+              await api(`console/schedules/${s.id}`, { method: "PATCH", json: { enabled: !s.enabled } }); reload();
+            }) }, s.enabled ? "Pause" : "Resume"), " ",
+            h("button", { class: "danger", onclick: action(async () => { await api(`console/schedules/${s.id}`, { method: "DELETE" }); reload(); }) }, "Delete")))))
+        : h("p", { class: "small muted" }, "No schedules. Scheduled runs test the application's site address."),
+      addSchedule);
+  });
+
+  const kind = h("select", { name: "kind" }, h("option", { value: "simple" }, "Simple (a smoke subset)"), h("option", { value: "comprehensive" }, "Comprehensive (all cases)"));
+  const mode = h("select", { name: "mode" }, h("option", { value: "playwright" }, "Playwright"), h("option", { value: "command" }, "Shell command"));
+  const tagF = field("Tag for the subset", h("input", { name: "tag", placeholder: "smoke" }));
+  const pathsF = field("Test files or folders, one per line (optional)", h("textarea", { name: "paths", class: "mono", rows: 2, placeholder: "tests/e2e/dashboard" }));
+  const cmdF = field("Command (run from the repository root)", h("input", { name: "command", class: "mono", size: 40, placeholder: "npm run test:api" }));
+  const sync = () => {
+    tagF.hidden = kind.value !== "simple";
+    pathsF.hidden = kind.value !== "simple" || mode.value !== "playwright";
+    cmdF.hidden = mode.value !== "command";
+  };
+  kind.addEventListener("change", sync); mode.addEventListener("change", sync); sync();
+  
+  const create = h("form", { class: "stack", onsubmit: action(async (e) => {
+    const f = formData(e.target);
+    const paths = f.kind === "simple" && f.mode === "playwright" ? lines(f.paths) : [];
+    const tag = f.kind === "simple" ? (f.tag.trim() || (paths.length ? null : "smoke")) : undefined;
+    await api(`console/applications/${app.id}/profiles`, { method: "POST", json: { name: f.name, kind: f.kind, mode: f.mode, tag, paths,
+      command: f.mode === "command" ? f.command : undefined, timeoutMinutes: f.timeoutMinutes } });
+    toast("Profile added"); reload();
+  }) },
+    h("div", { class: "row" },
+      field("Name", h("input", { name: "name", required: true, placeholder: "Smoke" })),
+      field("Kind", kind), tagF, field("Runner", mode), cmdF,
+      field("Timeout (min)", h("input", { name: "timeoutMinutes", type: "number", min: "1", max: "1440", placeholder: "60", size: 5 }))),
+    pathsF,
+    h("p", { class: "small muted" }, "A simple profile runs tests tagged with its tag, in its paths, or both. Leave tag empty to run paths alone."),
+    h("div", {}, h("button", { class: "primary" }, "Add profile")));
+    
+  return [
+    profiles.length ? cards : h("p", { class: "card muted" }, "No profiles yet. Add a simple smoke profile and a comprehensive one."),
+    h("h2", {}, "Add a profile"),
+    h("div", { class: "card" }, create)
+  ];
+}
+
+export function countsLine(c = {}) {
+  return h("span", { class: "counts" }, ["passed", "failed", "skipped", "pending"].filter((s) => c[s]).map((s) => h("span", {}, badge(s), " ", c[s])));
+}
+
+async function runsTab(app) {
+  const table = h("table", {}, h("tr", {}, ["Started", "Profile", "Kind", "Trigger", "Status", "Results", "Agent", "Took"].map((t) => h("th", {}, t))));
+  const more = h("button", {}, "Load older runs");
+  let before = null;
+  async function load() {
+    const { runs } = await api(`console/applications/${app.id}/runs?limit=50${before ? `&before=${encodeURIComponent(before)}` : ""}`);
+    for (const r of runs) {
+      table.append(h("tr", {},
+        h("td", {}, h("a", { href: `#/runs/${r.id}` }, when(r.createdAt))),
+        h("td", {}, r.profileName || "—"),
+        h("td", {}, r.kind),
+        h("td", {}, r.trigger, r.triggeredBy ? h("div", { class: "small muted" }, r.triggeredBy) : null),
+        h("td", {}, badge(r.status), r.statusReason ? h("div", { class: "small muted" }, r.statusReason) : null),
+        h("td", {}, countsLine(r.counts)),
+        h("td", {}, r.agentName || "—"),
+        h("td", {}, span(r.startedAt, r.finishedAt))));
+    }
+    before = runs.length ? runs[runs.length - 1].createdAt : before;
+    more.hidden = runs.length < 50;
+  }
+  more.addEventListener("click", action(load));
+  await load();
+  return [table.children.length > 1 ? table : h("p", { class: "card muted" }, "No runs yet. Start one from Profiles and schedules."), more];
+}
+
+async function buildsTab(app) {
+  const { builds } = await api(`console/applications/${app.id}/builds`);
+  return builds.length ? h("table", {}, h("tr", {}, ["Build", "Commit", "Tested", "Untested", "Unchanged", "Updated"].map((t) => h("th", {}, t))),
+    builds.map((b) => h("tr", {},
+      h("td", {}, h("a", { href: `#/apps/${app.id}/builds/${encodeURIComponent(b.buildId)}` }, b.buildId)),
+      h("td", { class: "mono" }, b.commit),
+      h("td", {}, b.components.tested),
+      h("td", {}, b.components.untested ? badge("untested") : null, " ", b.components.untested),
+      h("td", {}, b.components.unchanged),
+      h("td", {}, when(b.updatedAt)))))
+    : h("p", { class: "card muted" }, "No builds reported yet. The AT-08b SDK reports builds with a build token from Settings.");
+}
+
+export async function buildView(appId, buildId) {
+  const mount = view();
+  const b = await api(`v1/builds/${encodeURIComponent(buildId)}?applicationId=${encodeURIComponent(appId)}`);
+  mount(
+    breadcrumb(h("a", { href: `#/apps/${appId}/builds` }, "Builds"), h("span", {}, b.buildId)),
+    h("div", { class: "eyebrow" }, "BUILD ARTIFACT"),
+    h("h1", {}, `Build ${b.buildId}`),
+    h("p", { class: "mono small muted" }, `commit ${b.commit} · reported ${when(b.createdAt)} · updated ${when(b.updatedAt)}`),
+    h("table", {}, h("tr", {}, ["Component", "Changed", "State", "Tests"].map((t) => h("th", {}, t))),
+      b.components.map((c) => h("tr", {},
+        h("td", {}, c.name),
+        h("td", {}, c.changed ? "yes" : "no"),
+        h("td", {}, badge(c.state)),
+        h("td", {}, c.tests.length ? c.tests.map((t) => h("div", {}, badge(t.status), " ", t.name)) : "—")))));
+}
+
+async function settingsTab(app) {
+  const reload = () => appView(app.id, "settings");
+  const edit = h("form", { class: "stack", onsubmit: action(async (e) => {
+    await api(`console/applications/${app.id}`, { method: "PATCH", json: formData(e.target) }); toast("Saved"); reload();
+  }) },
+    field("Name", h("input", { name: "name", value: app.name, required: true })),
+    field("Test repository (agents clone it)", h("input", { name: "repoUrl", value: app.repoUrl })),
+    field("Default branch", h("input", { name: "defaultRef", value: app.defaultRef || "" })),
+    field("Site under test (agents pass it to tests as BASE_URL; runs can override it)", h("input", { name: "targetUrl", value: app.targetUrl || "", placeholder: "https://release-9.4.0.example.cloud" })),
+    field("Owner", h("input", { name: "owner", value: app.owner })),
+    h("div", {}, h("button", { class: "primary" }, "Save")));
+    
+  const { tokens } = await api(`console/applications/${app.id}/build-tokens`);
+  const shown = h("div");
+  const newTok = h("form", { class: "inline", onsubmit: action(async (e) => {
+    const t = await api(`console/applications/${app.id}/build-tokens`, { method: "POST", json: formData(e.target) });
+    shown.replaceChildren(secretBox(`Build token "${t.name}" (shown once)`, t.buildToken, "Store it as a CI secret. It only works for this application."));
+    e.target.reset();
+  }) },
+    field("Name", h("input", { name: "name", required: true, placeholder: "GitHub Actions" })),
+    h("button", { class: "primary" }, "New build token"));
+    
+  const confirmName = h("input", { placeholder: app.name });
+  const del = h("button", { class: "danger", onclick: action(async () => {
+    if (confirmName.value !== app.name) throw new Error("Type the application's name to delete it");
+    await api(`console/applications/${app.id}`, { method: "DELETE" }); location.hash = "#/";
+  }) }, "Delete application");
+
+  return [
+    h("div", { class: "card" }, edit),
+    h("h2", {}, "Build tokens"),
+    h("div", { class: "card" }, newTok, shown,
+      tokens.length ? h("table", { class: "mt10" }, h("tr", {}, ["Name", "Created", "Last used", ""].map((t) => h("th", {}, t))),
+        tokens.map((t) => h("tr", {},
+          h("td", {}, t.name),
+          h("td", {}, when(t.createdAt), h("div", { class: "small muted" }, t.createdBy)),
+          h("td", {}, when(t.lastUsedAt)),
+          h("td", {}, t.revokedAt ? badge("revoked") : h("button", { class: "danger", onclick: action(async () => {
+            if (!confirm(`Revoke ${t.name}?`)) return;
+            await api(`console/build-tokens/${t.id}/revoke`, { method: "POST" }); reload();
+          }) }, "Revoke"))))) : null),
+    h("h2", {}, "Delete"),
+    h("div", { class: "card" },
+      h("p", { class: "small muted" }, "Deletes every case, profile, schedule, run, build and file of this application."),
+      h("div", { class: "row" }, confirmName, del))
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export async function caseView(caseId) {
+  const mount = view();
+  const [c, { results: history }] = await Promise.all([api(`console/cases/${caseId}`), api(`console/cases/${caseId}/results?limit=20`)]);
+  const app = await api(`console/applications/${c.applicationId}`);
+  const form = h("form", { class: "stack", onsubmit: action(async (e) => {
+    const f = formData(e.target);
+    const json = { title: f.title, ref: f.ref || null, feature: f.feature, priority: f.priority || null, description: f.description,
+      steps: f.steps, expected: f.expected, scriptRef: f.scriptRef, tags: splitTags(f.tags), type: f.type };
+    if (f.type !== "manual") json.key = f.key || null;
+    if (f.type === "screenshot") { json.screenshotName = f.screenshotName || "screenshot.png"; if (f.thresholdPct !== undefined) json.diffThreshold = f.thresholdPct / 100; }
+    await api(`console/cases/${c.id}`, { method: "PATCH", json }); toast("Saved"); caseView(c.id);
+  }) },
+    h("div", { class: "row" },
+      field("Type", h("select", { name: "type" }, Object.entries(TYPES).map(([v, l]) => h("option", { value: v, selected: v === c.type }, l)))),
+      field("Case ID", h("input", { name: "ref", value: c.ref || "", class: "mono", size: 10 })),
+      field("Page or feature", h("input", { name: "feature", value: c.feature })),
+      field("Priority", h("select", { name: "priority" }, h("option", { value: "" }, "none"), ["P0", "P1", "P2"].map((p) => h("option", { value: p, selected: p === c.priority }, p))))),
+    field("Title", h("input", { name: "title", value: c.title, required: true })),
+    field("Key", h("input", { name: "key", value: c.key || "", class: "mono" })),
+    field("Description", h("textarea", { name: "description", value: c.description })),
+    field("Steps", h("textarea", { name: "steps", value: c.steps })),
+    field("Expected result", h("textarea", { name: "expected", value: c.expected })),
+    field("Script reference", h("input", { name: "scriptRef", value: c.scriptRef })),
+    field("Tags", h("input", { name: "tags", value: c.tags.join(" ") })),
+    c.type === "screenshot" ? h("div", { class: "row" },
+      field("Screenshot file name", h("input", { name: "screenshotName", value: c.screenshotName })),
+      field("Allowed difference (%)", h("input", { name: "thresholdPct", type: "number", step: "0.01", min: "0", max: "100", value: String(+(c.diffThreshold * 100).toFixed(4)) }))) : null,
+    h("div", { class: "row" },
+      h("button", { class: "primary" }, "Save"),
+      h("span", { class: "spacer" }),
+      h("button", { type: "button", class: "danger", onclick: action(async () => {
+        if (!confirm(`Delete "${c.title}"? Past results keep their history.`)) return;
+        await api(`console/cases/${c.id}`, { method: "DELETE" }); toast("Case deleted"); location.hash = `#/apps/${app.id}/cases`;
+      }) }, "Delete case")));
+      
+  const historyTable = history.length
+    ? h("table", {}, h("tr", {}, ["When", "Run", "Result", "Details", "Took"].map((t) => h("th", {}, t))),
+      history.map((r) => h("tr", {},
+        h("td", {}, when(r.at)),
+        h("td", {}, h("a", { href: `#/runs/${r.runId}` }, r.profileName || r.runId),
+          h("div", { class: "small muted" }, `${r.kind}, ${r.trigger}`)),
+        h("td", {}, badge(r.status)),
+        h("td", { class: "small" }, r.reason || "", r.project ? h("div", { class: "muted" }, r.project) : null, r.checkedBy ? h("div", { class: "muted" }, `checked by ${r.checkedBy}`) : null),
+        h("td", {}, duration(r.durationMs)))))
+    : h("p", { class: "small muted" }, c.type === "manual" ? "No finished manual run has included this check yet." : "No agent result has linked to this case yet. Tests link to it by reporting its case ID or by matching its key.");
+    
+  mount(
+    breadcrumb(h("a", { href: `#/apps/${app.id}/cases` }, app.name), c.feature ? h("span", {}, c.feature) : null, h("span", {}, c.ref || c.title)),
+    h("div", { class: "eyebrow" }, "TEST CASE"),
+    h("div", { class: "row" },
+      h("h1", {}, c.ref ? `${c.ref} · ${c.title}` : c.title),
+      badge(c.coverage),
+      c.lastResult ? badge(c.lastResult.status) : null),
+    h("p", { class: "muted" }, TYPES[c.type], c.priority ? ` · ${c.priority}` : "", ` · from ${c.source}`, " · ", tags(c.tags)),
+    h("div", { class: "card" }, h("h2", {}, "Recent results"), historyTable),
+    h("div", { class: "card" }, form),
+    c.type === "screenshot" ? h("div", { class: "card" }, h("h2", {}, "Approved baseline"),
+      c.baseline ? [
+        h("p", { class: "small muted" }, `${c.baseline.width}×${c.baseline.height}, approved by ${c.baseline.approvedBy} on ${when(c.baseline.approvedAt)}. Runs fail when more than ${pct(c.diffThreshold)} of pixels differ.`),
+        h("img", { class: "thumb", src: new URL(`api/console/cases/${c.id}/baseline`, location.href.split("#")[0]).href, alt: "Approved baseline" })
+      ] : h("p", { class: "small muted" }, `No baseline yet. Upload ${c.screenshotName} from a run, then approve it in the run detail.`)) : null);
+}
+
+export { duration };

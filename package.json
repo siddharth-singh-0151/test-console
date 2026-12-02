@@ -1,0 +1,34 @@
+{
+  "name": "bloo-test-console",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "description": "AT-08a test console for Bloo Tools, merged with Synapse's case catalogue, coverage and evidence features.",
+  "scripts": {
+    "dev": "wrangler dev --ip 127.0.0.1 --port 8787 --var DEV_CONSOLE_USER:dev@localhost",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:assets": "node scripts/check-assets.mjs",
+    "e2e": "playwright test -c e2e/playwright.config.ts",
+    "stub-agent": "node scripts/stub-agent.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.9.2",
+    "@cloudflare/workers-types": "^5.20261125.1",
+    "@playwright/test": "^1.65.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1",
+    "wrangler": "^4.168.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261123.1": true
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  }
+}

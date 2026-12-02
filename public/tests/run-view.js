@@ -1,0 +1,250 @@
+import { action, api, view, badge, breadcrumb, duration, fileUrl, h, lightbox, mount, pct, span, toast, when } from "./core.js";
+import { countsLine } from "./app-view.js";
+
+let timer = null;
+export function stopRefresh() { if (timer) { clearTimeout(timer); timer = null; } }
+
+export async function runView(runId) {
+  const mount = view();
+  const data = await api(`console/runs/${runId}`);
+  const { run } = data;
+  const app = await api(`console/applications/${run.applicationId}`);
+  const live = run.status === "queued" || (run.status === "running" && run.kind === "agent");
+
+  // Summary header with breadcrumbs and action buttons
+  mount(
+    breadcrumb(
+      h("a", { href: "#/" }, "Applications"),
+      h("a", { href: `#/apps/${app.id}/runs` }, `${app.name} runs`),
+      h("span", {}, run.profileName || "Run")),
+    h("div", { class: "eyebrow" }, "RUN DETAIL"),
+    h("div", { class: "row", style: "margin-bottom: 12px;" },
+      h("h1", {}, run.profileName || "Run"),
+      badge(run.status),
+      h("span", { class: "spacer" }),
+      run.hasLog ? h("a", { class: "button", href: fileUrl(`console/runs/${run.id}/log`), target: "_blank", rel: "noopener" }, "Run log") : null,
+      run.kind === "agent" && live ? h("button", { class: "danger", onclick: action(async () => {
+        if (!confirm("Cancel this run? The agent is told to stop at its next heartbeat.")) return;
+        await api(`console/runs/${run.id}/cancel`, { method: "POST" }); runView(run.id);
+      }) }, "Cancel run") : null),
+    run.statusReason ? h("div", { class: "error-box", style: "margin-bottom: 16px;" }, run.statusReason) : null,
+    summary(run, data.build, app),
+    liveOutput(run),
+    run.kind === "manual" ? checklist(data) : agentResults(data),
+    data.build ? buildCard(data.build, app) : null);
+
+  for (const pre of document.querySelectorAll("pre.live")) pre.scrollTop = pre.scrollHeight;
+  stopRefresh();
+  if (live) timer = setTimeout(() => { if (location.hash === `#/runs/${runId}`) runView(runId).catch(() => {}); }, 5000);
+}
+
+function summary(run, build, app) {
+  const rows = [
+    ["Kind", run.kind === "agent" ? "Automated, on an agent" : "Manual checks, by a person"],
+    ["Trigger", `${run.trigger}${run.triggeredBy ? ` by ${run.triggeredBy}` : ""}`],
+    run.kind === "agent" ? ["Agent", run.agentName ? `${run.agentName} (pool ${run.pool})` : `waiting for an agent in pool ${run.pool}`] : null,
+    run.kind === "agent" ? ["What runs", run.mode === "command" ? h("span", { class: "mono" }, run.command)
+      : h("span", { class: "mono" }, `playwright test${run.paths.length ? ` ${run.paths.join(" ")}` : ""}${run.grep ? ` --grep ${run.grep}` : ""}${!run.paths.length && !run.grep ? " (all tests)" : ""}`)] : null,
+    run.targetUrl ? ["Site under test", h("span", { class: "mono" }, run.targetUrl)] : null,
+    run.kind === "agent" ? ["Code", h("span", { class: "mono" }, `${run.repoUrl || ""} ${run.commit ? `@ ${run.commit}` : run.ref ? `@ ${run.ref}` : "(default branch)"}${run.testedCommit ? ` → tested ${run.testedCommit}` : ""}`)] : null,
+    run.buildId ? ["Build", h("a", { href: `#/apps/${app.id}/builds/${encodeURIComponent(run.buildId)}` }, run.buildId)] : null,
+    ["Created", when(run.createdAt)],
+    ["Started", when(run.startedAt)], ["Finished", when(run.finishedAt)], ["Took", span(run.startedAt, run.finishedAt)],
+    run.reportedStatus && run.reportedStatus !== run.status ? ["Agent reported", badge(run.reportedStatus)] : null,
+    ["Results", countsLine(run.counts)],
+  ].filter(Boolean);
+  return h("div", { class: "card" }, h("table", { class: "plain" }, rows.map(([k, v]) => h("tr", {}, h("th", { class: "w160" }, k), h("td", {}, v)))));
+}
+
+const mediaSrc = (f) => fileUrl(`console/files/${f.id}`);
+const isMedia = (f) => f.kind === "image" || f.kind === "video";
+const mediaItems = (files) => files.map((f) => ({ src: mediaSrc(f), name: f.name, kind: f.kind }));
+
+/** A clickable thumbnail that opens the lightbox over `items` at `idx`. Images keep the `thumb`
+ *  class; a recording shows a play badge and plays full-size in the lightbox. */
+function tile(f, items, idx) {
+  const inner = f.kind === "video"
+    ? h("span", { class: "thumb vid-thumb" }, h("span", { class: "vid-play" }, "▶"))
+    : h("img", { class: "thumb", src: mediaSrc(f), alt: f.name, loading: "lazy" });
+  return h("button", { type: "button", class: "tile", title: f.name, onclick: () => lightbox(items, idx) }, inner);
+}
+
+/** Wraps an existing <img> so a click opens the lightbox (used by the comparison view). */
+function zoom(imgNode, items, idx) {
+  return h("button", { type: "button", class: "tile", onclick: () => lightbox(items, idx) }, imgNode);
+}
+
+function fileChip(f) {
+  return h("a", { class: "file-chip", href: mediaSrc(f), target: "_blank", rel: "noopener" },
+    h("span", { class: "file-ico" }, "⤓"), f.name, h("span", { class: "muted" }, `${Math.ceil(f.size / 1024)} KB`));
+}
+
+/** The media and files of one place, inline: thumbnails that enlarge, chips for other files. */
+function fileCell(files) {
+  const media = files.filter(isMedia);
+  const items = mediaItems(media);
+  const others = files.filter((f) => !isMedia(f));
+  if (!media.length && !others.length) return null;
+  return h("div", { class: "filecell" },
+    media.length ? h("div", { class: "thumbs" }, media.map((f, i) => tile(f, items, i))) : null,
+    others.length ? h("div", { class: "chips" }, others.map(fileChip)) : null);
+}
+
+/** Every picture and recording from the run, captioned by the test that produced it. */
+function visuals(results, files) {
+  const media = files.filter((f) => isMedia(f) && !f.comparison);
+  if (!media.length) return [];
+  const items = mediaItems(media);
+  const label = (f) => {
+    const r = results.find((x) => x.files.includes(f.id));
+    if (r) return r.caseRef ? `${r.caseRef} · ${r.caseTitle || r.name}` : (r.caseTitle || r.name);
+    return f.test || "run";
+  };
+  return [
+    h("h2", {}, `Screenshots & recordings (${media.length})`),
+    h("div", { class: "card" }, h("div", { class: "gallery" },
+      media.map((f, i) => h("figure", { class: "gal-item" },
+        tile(f, items, i),
+        h("figcaption", {},
+          h("span", { class: "gal-test" }, label(f)),
+          h("span", { class: "gal-file muted" }, f.name)))))),
+  ];
+}
+
+function logToggle(resultId) {
+  const pre = h("pre", { hidden: true });
+  return h("details", { ontoggle: action(async (e) => {
+    if (!e.target.open || pre.dataset.loaded) return;
+    pre.textContent = await api(`console/results/${resultId}/log`); pre.dataset.loaded = "1"; pre.hidden = false;
+  }) }, h("summary", { class: "small" }, "Log"), pre);
+}
+
+function agentResults({ run, results, files }) {
+  const byId = Object.fromEntries(files.map((f) => [f.id, f]));
+  const comparisons = files.filter((f) => f.comparison);
+  const out = [];
+
+  if (comparisons.length) {
+    out.push(h("h2", {}, "Screenshot comparisons"));
+    for (const f of comparisons) {
+      const c = f.comparison;
+      const result = results.find((r) => r.files.includes(f.id));
+      const approve = c.status === "match" ? null : h("button", { class: "primary", onclick: action(async () => {
+        await api(`console/files/${f.id}/approve`, { method: "POST" }); toast("Approved as the new baseline"); runView(run.id);
+      }) }, "Approve as the new baseline");
+      // The lightbox cycles baseline → this run → difference, in the order the figures appear.
+      const items = [];
+      const baselineIdx = c.status !== "no_baseline"
+        ? items.push({ src: fileUrl(`console/cases/${c.caseId}/baseline`), name: "approved baseline", kind: "image" }) - 1 : -1;
+      const actualIdx = items.push({ src: mediaSrc(f), name: "this run", kind: "image" }) - 1;
+      const diffIdx = c.hasDiff
+        ? items.push({ src: fileUrl(`console/files/${f.id}/diff`), name: "difference", kind: "image" }) - 1 : -1;
+      out.push(h("div", { class: "card" },
+        h("div", { class: "row" }, h("strong", { style: "font-size: 15px;" }, result ? (result.caseTitle || result.name) : f.test), badge(c.status),
+          h("span", { class: "small muted" }, c.status === "match" || c.status === "differs" ? `${pct(c.ratio)} of pixels differ (allowed ${pct(c.threshold)})` : ""),
+          h("span", { class: "spacer" }), approve,
+          c.caseId ? h("a", { class: "small", href: `#/cases/${c.caseId}` }, "Case") : null),
+        h("div", { class: "compare mt10" },
+          h("figure", {}, h("figcaption", {}, "Approved baseline"), c.status === "no_baseline" ? h("p", { class: "small muted" }, "None yet") : zoom(h("img", { src: fileUrl(`console/cases/${c.caseId}/baseline`), alt: "baseline", loading: "lazy" }), items, baselineIdx)),
+          h("figure", {}, h("figcaption", {}, `This run (${c.width ?? "?"}×${c.height ?? "?"})`), zoom(h("img", { src: mediaSrc(f), alt: "actual", loading: "lazy" }), items, actualIdx)),
+          h("figure", {}, h("figcaption", {}, "Difference (red)"), c.hasDiff ? zoom(h("img", { src: fileUrl(`console/files/${f.id}/diff`), alt: "diff", loading: "lazy" }), items, diffIdx) : h("p", { class: "small muted" }, "No diff image")))));
+    }
+  }
+
+  // Headline visual board: every picture and recording, captioned by its test.
+  out.push(...visuals(results, files));
+
+  out.push(h("h2", {}, "Results"));
+  if (!results.length) out.push(h("p", { class: "card muted" }, run.status === "queued" ? "Waiting for an agent to pick this run up…" : run.status === "running" ? "Running. Results appear when the agent reports." : "No test results were reported."));
+  else out.push(h("table", {}, h("tr", {}, ["Status", "Test", "Duration", "Details", "Files"].map((t) => h("th", {}, t))),
+    results.map((r) => {
+      const mine = r.files.map((id) => byId[id]).filter(Boolean);
+      // Pictures and recordings live in the gallery above; the row lists only other files.
+      const otherFiles = mine.filter((f) => !f.comparison && !isMedia(f));
+      return h("tr", {},
+        h("td", {}, badge(r.status), r.reportedStatus && r.reportedStatus !== r.status ? h("div", { class: "small muted" }, `agent: ${r.reportedStatus}`) : null),
+        h("td", {}, r.caseId
+          ? [h("a", { href: `#/cases/${r.caseId}` }, r.caseRef ? `${r.caseRef} · ${r.caseTitle || r.name}` : r.caseTitle || r.name),
+            r.caseTitle && r.caseTitle !== r.name ? h("div", { class: "small muted" }, `test: ${r.name}`) : null]
+          : h("span", {}, r.name, h("div", { class: "small muted" }, r.unknownIds.length ? `reports ${r.unknownIds.join(", ")}, not in the catalogue` : "not in the catalogue")),
+          h("div", { class: "small muted mono mt6" }, [r.file, r.project].filter(Boolean).join(" · ")), r.component ? h("span", { class: "tag" }, `component:${r.component}`) : null),
+        h("td", {}, duration(r.durationMs)),
+        h("td", {}, r.reason ? h("div", { class: "small" }, r.reason) : null, r.error ? h("pre", {}, r.error) : null,
+          checksList(r, mine), r.hasLog ? logToggle(r.id) : null),
+        h("td", {}, fileCell(otherFiles)));
+    })));
+
+  const looseOther = files.filter((f) => !f.comparison && !isMedia(f) && !results.some((r) => r.files.includes(f.id)));
+  if (looseOther.length) out.push(h("h2", {}, "Other files"), h("div", { class: "card" }, h("div", { class: "chips" }, looseOther.map(fileChip))));
+  return out;
+}
+
+function checklist({ run, results, files }) {
+  const open = run.status === "running";
+  const byId = Object.fromEntries(files.map((f) => [f.id, f]));
+  const done = results.filter((r) => r.status !== "pending").length;
+  
+  const items = results.map((r) => {
+    const set = (status) => action(async () => { await api(`console/results/${r.id}`, { method: "PATCH", json: { status } }); runView(run.id); });
+    const notes = h("textarea", { value: r.notes || "", placeholder: "Add notes or observation…", disabled: !open, onchange: action(async (e) => {
+      await api(`console/results/${r.id}`, { method: "PATCH", json: { notes: e.target.value } }); toast("Notes saved");
+    }) });
+    const upload = h("input", { type: "file", accept: "image/*", disabled: !open, onchange: action(async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      const name = file.name.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^[^A-Za-z0-9]+/, "") || "screenshot.png";
+      await api(`console/results/${r.id}/files?name=${encodeURIComponent(name)}`, { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
+      toast("Screenshot attached"); runView(run.id);
+    }) });
+    const mine = r.files.map((id) => byId[id]).filter(Boolean);
+    return h("div", { class: "item" },
+      h("div", {},
+        h("strong", { style: "font-size: 14px;" }, r.caseRef ? `${r.caseRef} · ${r.caseTitle || r.name}` : r.caseTitle || r.name),
+        r.steps ? h("div", { class: "steps" }, r.steps) : null,
+        r.expected ? h("div", { class: "expected small" }, h("strong", {}, "Expected: "), r.expected) : null,
+        h("div", { class: "mt6" }, notes),
+        h("div", { class: "row small mt6" }, mine.length ? fileCell(mine) : null, open ? ["Attach a screenshot: ", upload] : null),
+        r.checkedBy ? h("div", { class: "small muted mt6" }, `${r.status} by ${r.checkedBy}, ${when(r.checkedAt)}`) : r.reason ? h("div", { class: "small muted mt6" }, r.reason) : null),
+      h("div", { class: "row top" }, open
+        ? [["passed", "Pass"], ["failed", "Fail"], ["skipped", "Skip"]].map(([s, l]) => h("button", { class: `${s === "passed" ? "pass" : s === "failed" ? "fail" : "skip"} ${r.status === s ? "on" : ""}`, onclick: set(r.status === s ? "pending" : s) }, l))
+        : badge(r.status)));
+  });
+
+  return [
+    h("h2", {}, "Checklist"),
+    h("p", { class: "muted" }, open ? `${done} of ${results.length} checked. Unchecked items are recorded as skipped when you finish.` : "This manual run is finished."),
+    h("div", { class: "card checklist" }, items),
+    open ? h("div", { class: "row mt10" },
+      h("button", { class: "primary", onclick: action(async () => {
+        if (done < results.length && !confirm(`${results.length - done} items are unchecked and will be recorded as skipped. Finish?`)) return;
+        await api(`console/runs/${run.id}/finish`, { method: "POST" }); toast("Run finished"); runView(run.id);
+      }) }, "Finish run")) : null
+  ];
+}
+
+function buildCard(build, app) {
+  return [h("h2", {}, `Build ${build.buildId}`), h("table", {}, h("tr", {}, ["Component", "State", "Tests"].map((t) => h("th", {}, t))),
+    build.components.map((c) => h("tr", {}, h("td", {}, c.name), h("td", {}, badge(c.state)), h("td", {}, c.tests.length))))];
+}
+
+/** Output the agent streamed while running; kept when a run ends without reporting a log. */
+function liveOutput(run) {
+  if (!run.liveLog) return null;
+  const running = run.status === "running";
+  return h("div", { class: "card" },
+    h("div", { class: "row" },
+      h("strong", {}, running ? "Live output" : "Last output before the run ended"),
+      h("span", { class: "small muted" }, running ? `updates every 5 seconds · last at ${when(run.liveLogAt)}` : when(run.liveLogAt))),
+    h("pre", { class: "live mt6" }, run.liveLog));
+}
+
+/** Synapse-style evidence: each claim the test checked, with expected and actual values. */
+function checksList(r, files) {
+  if (!r.checks || !r.checks.length) return null;
+  const passed = r.checks.filter((c) => c.pass).length;
+  const byName = (name) => files.find((f) => f.name === name);
+  return h("details", { open: r.status === "failed" ? true : undefined },
+    h("summary", { class: "small" }, `Checks: ${passed} of ${r.checks.length} passed`),
+    h("ul", { class: "checks small" }, r.checks.map((c) => h("li", { class: c.pass ? "ok" : "no" }, c.claim,
+      c.expected !== undefined || c.actual !== undefined ? h("div", { class: "muted mono" }, `expected ${c.expected ?? "—"} · actual ${c.actual ?? "—"}`) : null,
+      c.file && byName(c.file) ? h("div", { class: "thumbs mt6" }, tile(byName(c.file), mediaItems([byName(c.file)]), 0)) : null))));
+}

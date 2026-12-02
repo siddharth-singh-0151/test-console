@@ -1,0 +1,7 @@
+title,steps,tags
+Logo shows on the sign-in page,"1. Open the sign-in page
+2. Check the Bloo logo is sharp and centred",smoke ui
+Error message is readable,"1. Enter a wrong password
+2. Check the message is red and easy to read",smoke
+Footer links open the right pages,"1. Click Help
+2. Click Privacy",ui

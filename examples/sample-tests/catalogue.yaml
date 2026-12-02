@@ -1,0 +1,61 @@
+# Sample case catalogue in Synapse's format (testcases/cases/<page>.yaml). Import it on the
+# Cases tab. Tests link to these cases with qaTag('LG-001') and so on.
+feature: Adapter console
+area: Sample
+priority: P1
+cases:
+- id: LG-001
+  title: A user with the right password is welcomed
+  description: Signing in with the right password shows the welcome message.
+  steps:
+  - Open the sign-in page.
+  - Enter a user name and the right password.
+  - Press Sign in.
+  expected: The message "Welcome" shows under the form.
+  layers: [e2e]
+  tags: [smoke]
+- id: LG-002
+  title: A wrong password is refused
+  steps:
+  - Enter a wrong password.
+  - Press Sign in.
+  expected: The message "Wrong password" shows.
+  layers: [e2e]
+  tags: [smoke]
+- id: LG-003
+  title: Both sign-in fields are visible
+  steps: [Open the sign-in page.]
+  expected: The user and password fields are visible.
+  layers: [e2e]
+- id: HM-001
+  title: The home page looks as approved
+  steps: [Open the home page.]
+  expected: The page matches the approved screenshot, apart from the clock.
+  layers: [visual]
+- id: HM-002
+  title: The footer has its links
+  steps: [Open the home page and look at the footer.]
+  expected: The footer shows Help and Privacy.
+  layers: [e2e, api]
+- id: MC-001
+  title: The logo is sharp on the sign-in page
+  steps:
+  - Open the sign-in page.
+  - Look at the Bloo logo.
+  expected: The logo is sharp and centred.
+  layers: [manual]
+  tags: [smoke]
+- id: MC-002
+  title: The error message is easy to read
+  steps:
+  - Enter a wrong password.
+  - Read the message.
+  expected: The message is red and easy to read.
+  layers: [manual]
+- id: MC-003
+  title: Help and Privacy open their pages
+  steps:
+  - Click Help.
+  - Click Privacy.
+  expected: Each link opens its page.
+  layers: [manual]

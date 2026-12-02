@@ -1,0 +1,663 @@
+openapi: 3.1.0
+info:
+  title: AT-08a test console reporting API
+  version: 1.1.0-draft
+  summary: The calls the AT-08b agent and SDK make to the Bloo Tools test console.
+  description: |
+    Draft for review by AT-08b's lead. The rules (tokens, retries, limits, how the console
+    uses the data) are in reporting-api.md; this file holds the exact request and response
+    shapes. After v1.0, changes are additive only: new optional fields and new endpoints.
+    Both sides ignore fields they don't know.
+servers:
+  - url: https://tools.bloo.team/{basePath}
+    description: Production. The base path is confirmed when the console is registered on Bloo Tools.
+    variables:
+      basePath:
+        default: tests/api
+        description: Proposed; confirmed when the console is registered on Bloo Tools. Agents and the SDK take the full base URL as configuration.
+
+tags:
+  - name: agent
+    description: Calls made by AT-08b agents.
+  - name: sdk
+    description: Calls made by the AT-08b SDK from CI.
+  - name: console
+    description: Calls made by the console or an operator, with the Bloo Tools sign-in.
+
+paths:
+  /v1/agents/register:
+    post:
+      tags: [agent]
+      operationId: registerAgent
+      summary: Register a new agent with a one-time registration token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+            example: { registrationToken: tcreg_3q2example, name: linux-01, os: linux, pool: default }
+      responses:
+        '201':
+          description: Registered. Keep agentToken; it is not shown again.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegisterResponse' }
+              example: { agentId: agt_01, agentToken: tcagt_9f1example }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '5XX': { $ref: '#/components/responses/ServerError' }
+
+  /v1/agents/runs/next:
+    get:
+      tags: [agent]
+      operationId: pollRun
+      summary: Take the oldest queued run in the agent's pool.
+      description: |
+        A 200 response assigns the run to this agent. Polling while a run is still assigned to
+        the agent ends that run with status error.
+      security: [ { agentToken: [] } ]
+      parameters:
+        - name: pool
+          in: query
+          required: false
+          description: Must be the pool the agent registered with (403 otherwise).
+          schema: { $ref: '#/components/schemas/PoolName' }
+      responses:
+        '200':
+          description: A run, now assigned to this agent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunAssignment' }
+              example:
+                runId: run_1
+                repoUrl: https://github.com/bloo-team/app-tests.git
+                ref: main
+                commit: null
+                mode: playwright
+                command: null
+                grep: '@smoke'
+                paths: []
+                baseUrl: https://release-9.4.0.example.cloud
+                buildId: null
+                timeoutMinutes: 60
+        '204':
+          description: Nothing to run. Poll again in 10 seconds.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '5XX': { $ref: '#/components/responses/ServerError' }
+
+  /v1/agents/heartbeat:
+    post:
+      tags: [agent]
+      operationId: heartbeat
+      summary: Tell the server the agent is alive. Send every 30 seconds.
+      security: [ { agentToken: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HeartbeatRequest' }
+            example: { status: running, runId: run_1 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: runId is not a run currently assigned to this agent. Stop that run and poll again.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '5XX': { $ref: '#/components/responses/ServerError' }
+
+  /v1/runs/{runId}/results:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    post:
+      tags: [agent]
+      operationId: uploadResults
+      summary: Post the run's results. This finishes the run.
+      description: |
+        The first accepted results are final. Posting again for the same run returns 200 and
+        changes nothing. Upload files before this call.
+      security: [ { agentToken: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResultsRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/RunNotFound' }
+        '409': { $ref: '#/components/responses/RunEnded' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '5XX': { $ref: '#/components/responses/ServerError' }
+
+  /v1/runs/{runId}/artifacts:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    post:
+      tags: [agent]
+      operationId: uploadArtifact
+      summary: Upload one file for the run, optionally attached to a test.
+      description: Uploading the same name again for the same test replaces the file.
+      security: [ { agentToken: [] } ]
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/ArtifactName' }
+        - name: test
+          in: query
+          required: false
+          description: The test's name, as in the results.
+          schema: { type: string, minLength: 1, maxLength: 1000 }
+        - name: file
+          in: query
+          required: false
+          description: The test's spec file, as in the results.
+          schema: { type: string, minLength: 1, maxLength: 500 }
+        - name: project
+          in: query
+          required: false
+          description: The test's Playwright project, as in the results.
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: case
+          in: query
+          required: false
+          description: (v1.1) The test's case IDs; repeat for each. The first screenshot-comparison case among them whose screenshot name matches takes the file.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 20
+            items: { $ref: '#/components/schemas/CaseId' }
+        - name: Content-Length
+          in: header
+          required: true
+          schema: { type: integer, minimum: 0, maximum: 52428800 }
+      requestBody:
+        required: true
+        description: The raw file. Content-Type is the file's type, for example image/png.
+        content:
+          '*/*': {}
+      responses:
+        '201':
+          description: Stored.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/RunNotFound' }
+        '409': { $ref: '#/components/responses/RunEnded' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '5XX': { $ref: '#/components/responses/ServerError' }
+
+  /v1/runs/{runId}/log:
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    post:
+      tags: [agent]
+      operationId: uploadLiveOutput
+      summary: (v1.1, optional) Output while the run is going. Each call appends; the console keeps the newest 64 KB.
+      security: [ { agentToken: [] } ]
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema: { type: string, maxLength: 65536 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/RunNotFound' }
+        '409': { $ref: '#/components/responses/RunEnded' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '5XX': { $ref: '#/components/responses/ServerError' }
+
+  /v1/builds:
+    post:
+      tags: [sdk]
+      operationId: reportBuild
+      summary: Report a build and the tests run for each component.
+      description: |
+        Posting the same buildId again adds components or replaces them by name. The commit
+        must match the first report.
+      security: [ { buildToken: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BuildReport' }
+      responses:
+        '201':
+          description: New build recorded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
+        '200':
+          description: Existing build updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: The commit doesn't match the build's first report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '5XX': { $ref: '#/components/responses/ServerError' }
+
+  /v1/builds/{buildId}:
+    get:
+      tags: [console]
+      operationId: getBuild
+      summary: The build report, with each component marked tested, untested or unchanged.
+      security: [ { session: [] } ]
+      parameters:
+        - name: buildId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/BuildId' }
+        - name: applicationId
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200':
+          description: The build.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Build' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No such build in that application.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/agents:
+    get:
+      tags: [console]
+      operationId: listAgents
+      summary: Every agent with its status and when it was last seen.
+      security: [ { session: [] } ]
+      responses:
+        '200':
+          description: The agents.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/agents/{agentId}/revoke:
+    post:
+      tags: [console]
+      operationId: revokeAgent
+      summary: Revoke an agent. Its token stops working and any assigned run ends with error.
+      security: [ { session: [] } ]
+      parameters:
+        - name: agentId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No such agent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+components:
+  securitySchemes:
+    agentToken:
+      type: http
+      scheme: bearer
+      description: Agent token (tcagt_…), returned at registration. Revocable.
+    buildToken:
+      type: http
+      scheme: bearer
+      description: Build token (tcbld_…), created in an application's settings. Works for that application only.
+    session:
+      type: apiKey
+      in: cookie
+      name: session
+      description: The Bloo Tools sign-in (the cookie name is set by Bloo Tools). Access follows the Bloo Tools access page.
+
+  parameters:
+    RunId:
+      name: runId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Id' }
+
+  responses:
+    Ok:
+      description: Done.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Ok' }
+    InvalidRequest:
+      description: Bad JSON or a bad field; the message names the field. Don't resend the same request.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: invalid_request, message: 'tests[3].status must be passed, failed or skipped' } }
+    Unauthorized:
+      description: Token missing, unknown, used, expired or revoked. An agent stops.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { code: unauthorized, message: token revoked } }
+    Forbidden:
+      description: Token valid but not allowed here (wrong token kind or pool). Treat like 401.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RunNotFound:
+      description: Unknown run, or the run isn't assigned to this agent. Drop the run.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RunEnded:
+      description: The run has ended (finished, timed out or revoked). Drop the run.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooLarge:
+      description: Over a limit. Don't resend the same request.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: Too many calls. Retry after the Retry-After header.
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 0 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ServerError:
+      description: Server problem. Retry with backoff.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Id:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Opaque id. Don't parse it.
+    PoolName:
+      type: string
+      pattern: '^[a-z0-9][a-z0-9-]{0,31}$'
+      examples: [default]
+    ArtifactName:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$'
+      examples: [screenshot.png, trace.zip, run.log]
+    CaseId:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'
+      description: A case ID from the application's catalogue, for example CS-001.
+      examples: [CS-001]
+    BuildId:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{1,100}$'
+      examples: [build_42]
+    Timestamp:
+      type: string
+      format: date-time
+      pattern: 'Z$'
+      description: ISO 8601 in UTC, ending in Z.
+      examples: ['2026-12-01T10:00:00Z']
+    TestStatus:
+      type: string
+      enum: [passed, failed, skipped]
+
+    Ok:
+      type: object
+      required: [ok]
+      properties:
+        ok: { const: true }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: |
+                Known values: invalid_request, unauthorized, forbidden, not_found, conflict,
+                too_large, rate_limited, server_error. More may be added.
+            message:
+              type: string
+
+    RegisterRequest:
+      type: object
+      required: [registrationToken, name, os, pool]
+      properties:
+        registrationToken: { type: string, minLength: 1 }
+        name: { type: string, pattern: '^[A-Za-z0-9._-]{1,64}$' }
+        os: { type: string, enum: [linux, macos, windows, cloud] }
+        pool: { $ref: '#/components/schemas/PoolName' }
+
+    RegisterResponse:
+      type: object
+      required: [agentId, agentToken]
+      properties:
+        agentId: { $ref: '#/components/schemas/Id' }
+        agentToken: { type: string }
+
+    RunAssignment:
+      type: object
+      description: Every field is always present; fields that don't apply are null.
+      required: [runId, repoUrl, ref, commit, mode, command, grep, paths, baseUrl, buildId, timeoutMinutes]
+      properties:
+        runId: { $ref: '#/components/schemas/Id' }
+        repoUrl: { type: string, description: Repository to clone. No credentials are sent. }
+        ref: { type: [string, 'null'], description: Branch or tag to check out when commit is null. Null means the default branch. }
+        commit: { type: [string, 'null'], description: Exact commit to test, or null. }
+        mode: { type: string, enum: [playwright, command] }
+        command: { type: [string, 'null'], description: Shell command to run from the repository root when mode is command. }
+        grep: { type: [string, 'null'], description: Value for npx playwright test --grep when mode is playwright. Null runs every test. }
+        paths:
+          type: array
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 300, pattern: '^[^-]' }
+          description: (v1.1) Test files or folders to pass to npx playwright test. Empty means all tests.
+        baseUrl: { type: [string, 'null'], description: (v1.1) The site under test. Pass it to the tests as BASE_URL. }
+        buildId: { type: [string, 'null'], description: The build this run tests, or null. }
+        timeoutMinutes: { type: integer, minimum: 1, description: The server ends the run with error if no results arrive within this time. }
+
+    HeartbeatRequest:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [idle, running] }
+        runId: { $ref: '#/components/schemas/Id' }
+
+    ResultsRequest:
+      type: object
+      required: [status, startedAt, finishedAt, tests]
+      properties:
+        status:
+          type: string
+          enum: [passed, failed, skipped, error]
+          description: Use error when the run could not execute, for example when the clone failed.
+        startedAt: { $ref: '#/components/schemas/Timestamp' }
+        finishedAt: { $ref: '#/components/schemas/Timestamp' }
+        commit: { type: string, minLength: 1, maxLength: 64, description: The commit actually tested. }
+        tests:
+          type: array
+          maxItems: 5000
+          description: At most 5,000 entries; more returns 413, not 400.
+          items: { $ref: '#/components/schemas/TestResult' }
+        log:
+          type: string
+          description: The run's log. The server keeps the last 5 MB; upload longer logs as an artifact named run.log.
+      example:
+        status: failed
+        startedAt: '2026-12-01T10:00:00Z'
+        finishedAt: '2026-12-01T10:03:00Z'
+        commit: abc123
+        tests:
+          - { name: 'Login › works', file: login.spec.ts, project: chromium, status: passed, durationMs: 1200, component: auth }
+          - { name: 'Login › rejects a bad password', file: login.spec.ts, project: chromium, status: failed, durationMs: 5400, component: auth, error: 'expect(locator).toBeVisible() failed' }
+        log: plain text log of the whole run
+
+    TestResult:
+      type: object
+      required: [name, status]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Title path without project and file, joined with " › ".
+        status: { $ref: '#/components/schemas/TestStatus' }
+        durationMs: { type: integer, minimum: 0, description: Optional since v1.1; please send it. }
+        file: { type: string, minLength: 1, maxLength: 500, description: Spec file as Playwright reports it, relative to the test directory. }
+        project: { type: string, minLength: 1, maxLength: 100, description: Playwright project, for example chromium. }
+        component: { type: string, minLength: 1, maxLength: 100 }
+        error: { type: string, description: Failure message and stack. Truncated to 16 KB. }
+        log: { type: string, description: The test's stdout and stderr. Truncated to 256 KB. }
+        caseIds:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/CaseId' }
+          description: (v1.1) The case IDs this test covers, for example from Synapse's qaTag('CS-001').
+        checks:
+          type: array
+          description: (v1.1) What the test verified. At most 100 are kept.
+          items: { $ref: '#/components/schemas/Check' }
+        retries: { type: integer, minimum: 0, maximum: 100, description: (v1.1) How many retries the test needed. }
+
+    Check:
+      type: object
+      required: [claim, pass]
+      properties:
+        claim: { type: string, minLength: 1, description: Cut to 500 characters. }
+        pass: { type: boolean }
+        expected: { description: Any JSON value, shown as text and cut to 2,000 characters. }
+        actual: { description: Any JSON value, shown as text and cut to 2,000 characters. }
+        file: { $ref: '#/components/schemas/ArtifactName' }
+
+    BuildReport:
+      type: object
+      required: [buildId, commit, components]
+      properties:
+        buildId: { $ref: '#/components/schemas/BuildId' }
+        commit: { type: string, minLength: 1, maxLength: 64 }
+        components:
+          type: array
+          maxItems: 500
+          description: At most 500 components and 10,000 tests across them; more returns 413, not 400.
+          items: { $ref: '#/components/schemas/BuildComponent' }
+      example:
+        buildId: build_42
+        commit: abc123
+        components:
+          - { name: auth, changed: true, tests: [ { name: login works, status: passed } ] }
+          - { name: billing, changed: true, tests: [] }
+
+    BuildComponent:
+      type: object
+      required: [name, changed, tests]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        changed: { type: boolean }
+        tests:
+          type: array
+          items: { $ref: '#/components/schemas/BuildTest' }
+
+    BuildTest:
+      type: object
+      required: [name, status]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 1000 }
+        status: { $ref: '#/components/schemas/TestStatus' }
+
+    Build:
+      type: object
+      required: [buildId, applicationId, commit, createdAt, updatedAt, components]
+      properties:
+        buildId: { $ref: '#/components/schemas/BuildId' }
+        applicationId: { $ref: '#/components/schemas/Id' }
+        commit: { type: string }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        updatedAt: { $ref: '#/components/schemas/Timestamp' }
+        components:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/BuildComponent'
+              - type: object
+                required: [state]
+                properties:
+                  state:
+                    type: string
+                    enum: [tested, untested, unchanged]
+                    description: tested has tests; untested is changed with no tests; unchanged is not changed with no tests.
+      example:
+        buildId: build_42
+        applicationId: app_1
+        commit: abc123
+        createdAt: '2026-12-01T09:55:00Z'
+        updatedAt: '2026-12-01T09:58:00Z'
+        components:
+          - { name: auth, changed: true, state: tested, tests: [ { name: login works, status: passed } ] }
+          - { name: billing, changed: true, state: untested, tests: [] }
+
+    AgentList:
+      type: object
+      required: [agents]
+      properties:
+        agents:
+          type: array
+          items: { $ref: '#/components/schemas/Agent' }
+
+    Agent:
+      type: object
+      required: [agentId, name, os, pool, status, lastSeen, runId]
+      properties:
+        agentId: { $ref: '#/components/schemas/Id' }
+        name: { type: string }
+        os: { type: string, enum: [linux, macos, windows, cloud] }
+        pool: { $ref: '#/components/schemas/PoolName' }
+        status: { type: string, enum: [online, offline, revoked], description: Offline after 2 minutes without a call. }
+        lastSeen:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        runId:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'

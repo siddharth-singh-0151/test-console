@@ -1,0 +1,29 @@
+{
+  // Standalone config for developing and testing AT-08a outside the Bloo Tools repo.
+  // When porting, merge the bindings below into the Bloo Tools worker (see docs/porting.md).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bloo-test-console",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/tests/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bloo-test-console",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "bloo-test-console" }],
+  // Every minute: start due schedules, end stale runs, expire tokens.
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": {
+    // Set only for local development and tests. Empty means console calls need the
+    // Bloo Tools sign-in, which this standalone build does not have, so they get 401.
+    "DEV_CONSOLE_USER": ""
+  }
+}
