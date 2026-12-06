@@ -1,4 +1,4 @@
-import { action, api, view, badge, coverageBar, field, formData, h, metricCard, mount, secretBox, toast, when } from "./core.js";
+import { action, api, view, badge, coverageBar, field, formData, h, metricCard, mount, secretBox, tbl, toast, when } from "./core.js";
 import { appView, caseView, buildView } from "./app-view.js";
 import { runView, stopRefresh } from "./run-view.js";
 
@@ -32,7 +32,9 @@ api("console/me").then((me) => {
   const userEl = document.getElementById("user");
   if (userEl) userEl.textContent = me.email;
   render();
-}).catch(() => {});
+}).catch((err) => {
+  if (err?.status !== 401) mount(h("div", { class: "error-box" }, err?.message || "Failed to load console"));
+});
 
 async function appsView() {
   const mount = view();
@@ -53,7 +55,7 @@ async function appsView() {
   });
   const autoRate = totalCases ? `${Math.round((totalAutomated / totalCases) * 100)}%` : "0%";
 
-  const searchInput = h("input", { type: "search", placeholder: "Search applications by name, repo or owner…", size: 36 });
+  const searchInput = h("input", { type: "search", placeholder: "Search applications by name, repo or owner…", size: 36, "aria-label": "Search applications" });
   const appGrid = h("div", { class: "grid" });
 
   const typeNames = { playwright: "Playwright", screenshot: "screenshot", automated: "automated", manual: "manual" };
@@ -209,7 +211,7 @@ async function appsView() {
     }});
 
     toast("Successfully seeded Adapter and Synapse with 20+ cases each across all 3 test types!");
-    render();
+    await render();
   }) }, "Set up real applications (Adapter & Synapse)");
 
   const seedBanner = h("div", { class: "seed-banner" },
@@ -259,6 +261,35 @@ async function agentsView() {
     field("Note", h("input", { name: "note", placeholder: "who or which machine", size: 30 })),
     h("button", { class: "primary" }, "New registration token"));
 
+  const q = h("input", { type: "search", placeholder: "Filter by name, ID, OS or pool…", size: 28, "aria-label": "Search agents" });
+  const statusSel = h("select", { "aria-label": "Filter by status" },
+    [["", "All statuses"], ["online", "Online"], ["offline", "Offline"], ["revoked", "Revoked"]].map(([v, l]) => h("option", { value: v }, l)));
+  const agentsWrap = h("div");
+  const renderAgents = () => {
+    const text = q.value.trim().toLowerCase();
+    const st = statusSel.value;
+    const shown = agents.filter((a) => (!st || a.status === st)
+      && (!text || [a.name, a.agentId, a.os, a.pool].some((v) => v.toLowerCase().includes(text))));
+    agentsWrap.replaceChildren(shown.length
+      ? tbl(["Name", "OS", "Pool", "Status", "Last seen", "Current run", ""],
+        shown.map((a) => h("tr", {},
+          h("td", {}, a.name, h("div", { class: "small muted mono" }, a.agentId)),
+          h("td", {}, a.os),
+          h("td", {}, a.pool),
+          h("td", {}, badge(a.status)),
+          h("td", {}, when(a.lastSeen)),
+          h("td", {}, a.runId ? h("a", { href: `#/runs/${a.runId}` }, a.runId) : "—"),
+          h("td", {}, a.status === "revoked" ? null : h("button", { class: "danger", onclick: action(async () => {
+            if (!confirm(`Revoke ${a.name}? Its token stops working and its current run ends.`)) return;
+            await api(`v1/agents/${a.agentId}/revoke`, { method: "POST" });
+            toast(`${a.name} revoked`); await agentsView();
+          }) }, "Revoke")))))
+      : h("p", { class: "card muted" }, agents.length ? "No agents match these filters." : "No agents have registered yet."));
+  };
+  q.addEventListener("input", renderAgents);
+  statusSel.addEventListener("change", renderAgents);
+  renderAgents();
+
   mount(
     h("div", { class: "metrics-row" },
       metricCard("Total Agents", agents.length, `${onlineCount} currently online`),
@@ -267,26 +298,15 @@ async function agentsView() {
     h("div", { class: "eyebrow" }, "INFRASTRUCTURE · WORKER POOLS"),
     h("h1", {}, "Agents"),
     h("p", { class: "lede muted" }, "AT-08b agents pick up runs from their pool. An agent is offline after 2 minutes without a call. Agents use the reporting API at ", h("span", { class: "mono" }, base), "."),
-    agents.length ? h("table", {}, h("tr", {}, ["Name", "OS", "Pool", "Status", "Last seen", "Current run", ""].map((t) => h("th", {}, t))),
-      agents.map((a) => h("tr", {},
-        h("td", {}, a.name, h("div", { class: "small muted mono" }, a.agentId)),
-        h("td", {}, a.os),
-        h("td", {}, a.pool),
-        h("td", {}, badge(a.status)),
-        h("td", {}, when(a.lastSeen)),
-        h("td", {}, a.runId ? h("a", { href: `#/runs/${a.runId}` }, a.runId) : "—"),
-        h("td", {}, a.status === "revoked" ? null : h("button", { class: "danger", onclick: action(async () => {
-          if (!confirm(`Revoke ${a.name}? Its token stops working and its current run ends.`)) return;
-          await api(`v1/agents/${a.agentId}/revoke`, { method: "POST" });
-          toast(`${a.name} revoked`); agentsView();
-        }) }, "Revoke"))))) : h("p", { class: "card muted" }, "No agents have registered yet."),
+    agents.length ? h("div", { class: "row", style: "margin: 0 0 10px;" }, q, statusSel) : null,
+    agentsWrap,
     h("h2", {}, "Register an agent"),
     h("div", { class: "card" }, newToken, created),
-    tokens.length ? h("table", { class: "mt10" }, h("tr", {}, ["Created", "By", "Note", "State", "Agent"].map((t) => h("th", {}, t))),
+    tokens.length ? tbl(["Created", "By", "Note", "State", "Agent"],
       tokens.map((t) => h("tr", {},
         h("td", {}, when(t.createdAt)),
         h("td", {}, t.createdBy),
         h("td", {}, t.note || "—"),
         h("td", {}, badge(t.state)),
-        h("td", {}, t.agentName || "—")))) : null);
+        h("td", {}, t.agentName || "—"))), { class: "mt10" }) : null);
 }

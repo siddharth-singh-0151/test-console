@@ -149,6 +149,39 @@ describe("profiles, run now and the agent", () => {
     expect(history[1]!.counts).toEqual({ passed: 1 });
   });
 
+  it("runs list handles >100 runs within D1 param limits and paginates same-second runs via beforeId", async () => {
+    const app = await appWithCases();
+    const smoke = await created(`/console/applications/${app.id}/profiles`, { name: "Smoke", kind: "simple" });
+    const ts = "2026-12-04T12:00:00Z";
+    const stmts = [];
+    for (let i = 0; i < 105; i++) {
+      const id = `run_batch_${String(i).padStart(3, "0")}`;
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO tc_runs (id, application_id, profile_id, profile_name, kind, trigger, status, pool, paths, created_at)
+           VALUES (?, ?, ?, 'Smoke', 'agent', 'manual', 'queued', 'default', '[]', ?)`,
+        ).bind(id, app.id, smoke.id, ts),
+        env.DB.prepare(
+          `INSERT INTO tc_results (id, run_id, name, file, project, status, retries, has_log, position)
+           VALUES (?, ?, 'test', '', '', 'passed', 0, 0, 0)`,
+        ).bind(`res_batch_${i}`, id),
+      );
+    }
+    for (let i = 0; i < stmts.length; i += 90) await env.DB.batch(stmts.slice(i, i + 90));
+
+    const all = (await body(await consoleCall(`/console/applications/${app.id}/runs?limit=200`))).runs as J[];
+    expect(all).toHaveLength(105);
+    expect(all[0]!.counts).toEqual({ passed: 1 });
+    expect(all[104]!.counts).toEqual({ passed: 1 });
+
+    const page1 = (await body(await consoleCall(`/console/applications/${app.id}/runs?limit=50`))).runs as J[];
+    const last1 = page1[49]!;
+    const page2 = (await body(await consoleCall(`/console/applications/${app.id}/runs?limit=50&before=${encodeURIComponent(String(last1.createdAt))}&beforeId=${last1.id}`))).runs as J[];
+    const last2 = page2[49]!;
+    const page3 = (await body(await consoleCall(`/console/applications/${app.id}/runs?limit=50&before=${encodeURIComponent(String(last2.createdAt))}&beforeId=${last2.id}`))).runs as J[];
+    expect([...page1, ...page2, ...page3].map((r) => r.id)).toEqual(all.map((r) => r.id));
+  });
+
   it("a person completes a manual-check run in the UI", async () => {
     const app = await appWithCases();
     const smoke = await created(`/console/applications/${app.id}/profiles`, { name: "Smoke", kind: "simple" });

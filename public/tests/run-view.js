@@ -1,11 +1,22 @@
-import { action, api, view, badge, breadcrumb, duration, fileUrl, h, lightbox, mount, pct, span, toast, when } from "./core.js";
+import { action, api, view, badge, breadcrumb, duration, fileUrl, h, lightbox, mount, pct, span, tbl, toast, when } from "./core.js";
 import { countsLine } from "./app-view.js";
 
 let timer = null;
 export function stopRefresh() { if (timer) { clearTimeout(timer); timer = null; } }
 
-export async function runView(runId) {
+function schedulePoll(runId) {
+  stopRefresh();
+  timer = setTimeout(async () => {
+    if (location.hash !== `#/runs/${runId}`) return;
+    try { await runView(runId, { polling: true }); }
+    catch { if (location.hash === `#/runs/${runId}`) schedulePoll(runId); }
+  }, 5000);
+}
+
+export async function runView(runId, { polling = false } = {}) {
   const mount = view();
+  const prevScroll = polling ? window.scrollY : 0;
+  const openDetails = polling ? [...document.querySelectorAll("main details")].map((d, i) => (d.open ? i : -1)).filter((i) => i >= 0) : [];
   const data = await api(`console/runs/${runId}`);
   const { run } = data;
   const app = await api(`console/applications/${run.applicationId}`);
@@ -25,7 +36,7 @@ export async function runView(runId) {
       run.hasLog ? h("a", { class: "button", href: fileUrl(`console/runs/${run.id}/log`), target: "_blank", rel: "noopener" }, "Run log") : null,
       run.kind === "agent" && live ? h("button", { class: "danger", onclick: action(async () => {
         if (!confirm("Cancel this run? The agent is told to stop at its next heartbeat.")) return;
-        await api(`console/runs/${run.id}/cancel`, { method: "POST" }); runView(run.id);
+        await api(`console/runs/${run.id}/cancel`, { method: "POST" }); await runView(run.id);
       }) }, "Cancel run") : null),
     run.statusReason ? h("div", { class: "error-box", style: "margin-bottom: 16px;" }, run.statusReason) : null,
     summary(run, data.build, app),
@@ -33,9 +44,14 @@ export async function runView(runId) {
     run.kind === "manual" ? checklist(data) : agentResults(data),
     data.build ? buildCard(data.build, app) : null);
 
+  if (polling) {
+    const details = document.querySelectorAll("main details");
+    for (const idx of openDetails) if (details[idx]) details[idx].open = true;
+    window.scrollTo(0, prevScroll);
+  }
   for (const pre of document.querySelectorAll("pre.live")) pre.scrollTop = pre.scrollHeight;
   stopRefresh();
-  if (live) timer = setTimeout(() => { if (location.hash === `#/runs/${runId}`) runView(runId).catch(() => {}); }, 5000);
+  if (live) schedulePoll(runId);
 }
 
 function summary(run, build, app) {
@@ -53,7 +69,7 @@ function summary(run, build, app) {
     run.reportedStatus && run.reportedStatus !== run.status ? ["Agent reported", badge(run.reportedStatus)] : null,
     ["Results", countsLine(run.counts)],
   ].filter(Boolean);
-  return h("div", { class: "card" }, h("table", { class: "plain" }, rows.map(([k, v]) => h("tr", {}, h("th", { class: "w160" }, k), h("td", {}, v)))));
+  return h("div", { class: "card" }, h("table", { class: "plain" }, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("th", { scope: "row", class: "w160" }, k), h("td", {}, v))))));
 }
 
 const mediaSrc = (f) => fileUrl(`console/files/${f.id}`);
@@ -130,7 +146,7 @@ function agentResults({ run, results, files }) {
       const c = f.comparison;
       const result = results.find((r) => r.files.includes(f.id));
       const approve = c.status === "match" ? null : h("button", { class: "primary", onclick: action(async () => {
-        await api(`console/files/${f.id}/approve`, { method: "POST" }); toast("Approved as the new baseline"); runView(run.id);
+        await api(`console/files/${f.id}/approve`, { method: "POST" }); toast("Approved as the new baseline"); await runView(run.id);
       }) }, "Approve as the new baseline");
       // The lightbox cycles baseline → this run → difference, in the order the figures appear.
       const items = [];
@@ -156,8 +172,13 @@ function agentResults({ run, results, files }) {
 
   out.push(h("h2", {}, "Results"));
   if (!results.length) out.push(h("p", { class: "card muted" }, run.status === "queued" ? "Waiting for an agent to pick this run up…" : run.status === "running" ? "Running. Results appear when the agent reports." : "No test results were reported."));
-  else out.push(h("table", {}, h("tr", {}, ["Status", "Test", "Duration", "Details", "Files"].map((t) => h("th", {}, t))),
-    results.map((r) => {
+  else {
+    const q = h("input", { type: "search", placeholder: "Search test, case, file or component…", size: 30, "aria-label": "Search results" });
+    const statusSel = h("select", { "aria-label": "Filter results by status" },
+      [["", "All statuses"], ["passed", "Passed"], ["failed", "Failed"], ["skipped", "Skipped"]].map(([v, l]) => h("option", { value: v }, l)));
+    const table = tbl(["Status", "Test", "Duration", "Details", "Files"]);
+    const tbody = table.querySelector("tbody");
+    const rowFor = (r) => {
       const mine = r.files.map((id) => byId[id]).filter(Boolean);
       // Pictures and recordings live in the gallery above; the row lists only other files.
       const otherFiles = mine.filter((f) => !f.comparison && !isMedia(f));
@@ -172,7 +193,21 @@ function agentResults({ run, results, files }) {
         h("td", {}, r.reason ? h("div", { class: "small" }, r.reason) : null, r.error ? h("pre", {}, r.error) : null,
           checksList(r, mine), r.hasLog ? logToggle(r.id) : null),
         h("td", {}, fileCell(otherFiles)));
-    })));
+    };
+    const renderRows = () => {
+      const text = q.value.trim().toLowerCase();
+      const st = statusSel.value;
+      const shown = results.filter((r) => (!st || r.status === st)
+        && (!text || [r.name, r.caseRef || "", r.caseTitle || "", r.file || "", r.component || ""].some((v) => v.toLowerCase().includes(text))));
+      tbody.replaceChildren(...(shown.length
+        ? shown.map(rowFor)
+        : [h("tr", {}, h("td", { colspan: 5, class: "muted" }, "No results match these filters."))]));
+    };
+    q.addEventListener("input", renderRows);
+    statusSel.addEventListener("change", renderRows);
+    renderRows();
+    out.push(h("div", { class: "row", style: "margin: 0 0 10px;" }, q, statusSel), table);
+  }
 
   const looseOther = files.filter((f) => !f.comparison && !isMedia(f) && !results.some((r) => r.files.includes(f.id)));
   if (looseOther.length) out.push(h("h2", {}, "Other files"), h("div", { class: "card" }, h("div", { class: "chips" }, looseOther.map(fileChip))));
@@ -183,17 +218,31 @@ function checklist({ run, results, files }) {
   const open = run.status === "running";
   const byId = Object.fromEntries(files.map((f) => [f.id, f]));
   const done = results.filter((r) => r.status !== "pending").length;
-  
+  const flushers = [];
+
   const items = results.map((r) => {
-    const set = (status) => action(async () => { await api(`console/results/${r.id}`, { method: "PATCH", json: { status } }); runView(run.id); });
-    const notes = h("textarea", { value: r.notes || "", placeholder: "Add notes or observation…", disabled: !open, onchange: action(async (e) => {
-      await api(`console/results/${r.id}`, { method: "PATCH", json: { notes: e.target.value } }); toast("Notes saved");
-    }) });
-    const upload = h("input", { type: "file", accept: "image/*", disabled: !open, onchange: action(async (e) => {
+    let dirty = false;
+    const notes = h("textarea", { value: r.notes || "", placeholder: "Add notes or observation…", "aria-label": "Notes", disabled: !open });
+    const flushNotes = async (notify = false) => {
+      if (!dirty) return;
+      dirty = false;
+      await api(`console/results/${r.id}`, { method: "PATCH", json: { notes: notes.value } });
+      if (notify) toast("Notes saved");
+    };
+    notes.addEventListener("input", () => { dirty = true; });
+    notes.addEventListener("change", action(() => flushNotes(true)));
+    flushers.push(() => flushNotes(false));
+
+    const set = (status) => action(async () => {
+      await flushNotes(false);
+      await api(`console/results/${r.id}`, { method: "PATCH", json: { status } });
+      await runView(run.id);
+    });
+    const upload = h("input", { type: "file", accept: "image/*", "aria-label": "Attach a screenshot", disabled: !open, onchange: action(async (e) => {
       const file = e.target.files[0]; if (!file) return;
       const name = file.name.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^[^A-Za-z0-9]+/, "") || "screenshot.png";
       await api(`console/results/${r.id}/files?name=${encodeURIComponent(name)}`, { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
-      toast("Screenshot attached"); runView(run.id);
+      toast("Screenshot attached"); await runView(run.id);
     }) });
     const mine = r.files.map((id) => byId[id]).filter(Boolean);
     return h("div", { class: "item" },
@@ -216,13 +265,14 @@ function checklist({ run, results, files }) {
     open ? h("div", { class: "row mt10" },
       h("button", { class: "primary", onclick: action(async () => {
         if (done < results.length && !confirm(`${results.length - done} items are unchecked and will be recorded as skipped. Finish?`)) return;
-        await api(`console/runs/${run.id}/finish`, { method: "POST" }); toast("Run finished"); runView(run.id);
+        await Promise.all(flushers.map((fn) => fn()));
+        await api(`console/runs/${run.id}/finish`, { method: "POST" }); toast("Run finished"); await runView(run.id);
       }) }, "Finish run")) : null
   ];
 }
 
 function buildCard(build, app) {
-  return [h("h2", {}, `Build ${build.buildId}`), h("table", {}, h("tr", {}, ["Component", "State", "Tests"].map((t) => h("th", {}, t))),
+  return [h("h2", {}, `Build ${build.buildId}`), tbl(["Component", "State", "Tests"],
     build.components.map((c) => h("tr", {}, h("td", {}, c.name), h("td", {}, badge(c.state)), h("td", {}, c.tests.length))))];
 }
 

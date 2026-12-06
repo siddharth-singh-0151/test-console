@@ -1,4 +1,4 @@
-import { action, api, view, badge, breadcrumb, coverageBar, downloadCsv, duration, field, formData, h, metricCard, pct, secretBox, span, tags, toast, when } from "./core.js";
+import { action, api, view, badge, breadcrumb, coverageBar, downloadCsv, duration, field, formData, h, metricCard, pct, secretBox, span, tags, tbl, toast, when } from "./core.js";
 
 const TYPES = { manual: "Manual check", screenshot: "Screenshot comparison", playwright: "Playwright", automated: "Other automated" };
 const COVERAGE = { automated: "automated", partial: "partial", manual: "manual" };
@@ -108,8 +108,7 @@ async function casesTab(app) {
     ? h("a", { href: `#/runs/${c.lastResult.runId}`, title: when(c.lastResult.at) }, badge(c.lastResult.status))
     : h("span", { class: "small muted" }, c.coverage === "partial" ? "never linked" : "not run");
 
-  const table = (cases) => h("table", { class: "cases" },
-    h("tr", {}, ["ID", "Title", "Type", "Priority", "Coverage", "Last result", "Tags"].map((t) => h("th", {}, t))),
+  const table = (cases) => tbl(["ID", "Title", "Type", "Priority", "Coverage", "Last result", "Tags"],
     cases.map((c) => h("tr", {},
       h("td", { class: "mono nowrap" }, c.ref || "—"),
       h("td", {}, h("a", { href: `#/cases/${c.id}` }, c.title), c.key ? h("div", { class: "small muted mono" }, c.key) : null),
@@ -117,7 +116,7 @@ async function casesTab(app) {
       h("td", { class: "small" }, c.priority ? h("span", { class: "tag" }, c.priority) : "—"),
       h("td", {}, badge(c.coverage)),
       h("td", {}, lastCell(c)),
-      h("td", {}, tags(c.tags.filter((t) => !t.startsWith("layer:") && !t.startsWith("area:")).slice(0, 4))))));
+      h("td", {}, tags(c.tags.filter((t) => !t.startsWith("layer:") && !t.startsWith("area:")).slice(0, 4))))), { class: "cases" });
 
   const render = () => {
     filtered = all.filter(match);
@@ -179,7 +178,7 @@ async function casesTab(app) {
         h("span", {}, badge("passed"), ` ${t.passed}`),
         h("span", {}, badge("failed"), ` ${t.failed}`),
         h("span", {}, badge("skipped"), ` ${t.skipped}`),
-        h("span", {}, `${t.notRun} not run`)),
+        h("span", {}, `${t.notRun ?? 0} not run`)),
       h("p", { class: "small muted mt6" },
         "Automated: an agent result has linked to the case by ID or key. Partial: automated case not yet run/linked. Manual: checked by a person."));
   };
@@ -212,7 +211,7 @@ async function casesTab(app) {
 }
 
 function importCards(app, reload) {
-  const catFiles = h("input", { type: "file", accept: ".yaml,.yml,text/yaml", multiple: true });
+  const catFiles = h("input", { type: "file", accept: ".yaml,.yml,text/yaml", multiple: true, "aria-label": "Catalogue YAML files" });
   const catOut = h("div", { class: "small mt6" });
   const importCat = h("button", { onclick: action(async () => {
     const files = [...catFiles.files];
@@ -236,8 +235,8 @@ function importCards(app, reload) {
     await reload();
   }) }, "Import catalogue");
 
-  const pwFile = h("input", { type: "file", accept: ".json,application/json" });
-  const csvFile = h("input", { type: "file", accept: ".csv,text/csv" });
+  const pwFile = h("input", { type: "file", accept: ".json,application/json", "aria-label": "Playwright tests.json file" });
+  const csvFile = h("input", { type: "file", accept: ".csv,text/csv", "aria-label": "Manual checks CSV file" });
   const importPw = h("button", { onclick: action(async () => {
     const file = pwFile.files[0]; if (!file) throw new Error("Choose the JSON file first");
     let json; try { json = JSON.parse(await file.text()); } catch { throw new Error("That file is not JSON"); }
@@ -311,6 +310,41 @@ function caseForm(app, reload, cases) {
 
 // ---------------------------------------------------------------------------------------------
 
+function profileForm(submitLabel, initial, onSubmit) {
+  const kind = h("select", { name: "kind" },
+    h("option", { value: "simple", selected: initial?.kind !== "comprehensive" }, "Simple (a smoke subset)"),
+    h("option", { value: "comprehensive", selected: initial?.kind === "comprehensive" }, "Comprehensive (all cases)"));
+  const mode = h("select", { name: "mode" },
+    h("option", { value: "playwright", selected: initial?.mode !== "command" }, "Playwright"),
+    h("option", { value: "command", selected: initial?.mode === "command" }, "Shell command"));
+  const tagF = field("Tag for the subset", h("input", { name: "tag", value: initial ? (initial.tag || "") : "", placeholder: "smoke" }));
+  const pathsF = field("Test files or folders, one per line (optional)", h("textarea", { name: "paths", class: "mono", rows: 2, value: initial?.paths?.join("\n") || "", placeholder: "tests/e2e/dashboard" }));
+  const cmdF = field("Command (run from the repository root)", h("input", { name: "command", class: "mono", size: 40, value: initial?.command || "", placeholder: "npm run test:api" }));
+  const sync = () => {
+    tagF.hidden = kind.value !== "simple";
+    pathsF.hidden = kind.value !== "simple" || mode.value !== "playwright";
+    cmdF.hidden = mode.value !== "command";
+  };
+  kind.addEventListener("change", sync); mode.addEventListener("change", sync); sync();
+  return h("form", { class: "stack", onsubmit: action(async (e) => {
+    const f = formData(e.target);
+    const paths = f.kind === "simple" && f.mode === "playwright" ? lines(f.paths) : [];
+    const tag = f.kind === "simple" ? (f.tag.trim() || (paths.length ? null : "smoke")) : null;
+    await onSubmit({
+      name: f.name, kind: f.kind, mode: f.mode, tag, paths,
+      command: f.mode === "command" ? f.command : null,
+      timeoutMinutes: f.timeoutMinutes,
+    });
+  }) },
+    h("div", { class: "row" },
+      field("Name", h("input", { name: "name", required: true, value: initial?.name || "", placeholder: "Smoke" })),
+      field("Kind", kind), tagF, field("Runner", mode), cmdF,
+      field("Timeout (min)", h("input", { name: "timeoutMinutes", type: "number", min: "1", max: "1440", value: initial?.timeoutMinutes ? String(initial.timeoutMinutes) : "", placeholder: "60", size: 5 }))),
+    pathsF,
+    h("p", { class: "small muted" }, "A simple profile runs tests tagged with its tag, in its paths, or both. Leave tag empty to run paths alone."),
+    h("div", {}, h("button", { class: "primary" }, submitLabel)));
+}
+
 async function profilesTab(app) {
   const [{ profiles }, { schedules }] = await Promise.all([
     api(`console/applications/${app.id}/profiles`), api(`console/applications/${app.id}/schedules`)]);
@@ -333,12 +367,18 @@ async function profilesTab(app) {
     const addSchedule = h("form", { class: "inline", onsubmit: action(async (e) => {
       const f = formData(e.target);
       await api(`console/profiles/${p.id}/schedules`, { method: "POST", json: { cron: f.cron, pool: f.pool || "default", ref: f.ref || null } });
-      toast("Schedule added"); reload();
+      toast("Schedule added"); await reload();
     }) },
       field("Cron (UTC)", h("input", { name: "cron", required: true, placeholder: "0 2 * * *", class: "mono", size: 14 })),
       field("Agent pool", h("input", { name: "pool", placeholder: "default", size: 10 })),
       field("Branch", h("input", { name: "ref", placeholder: app.defaultRef || "default", size: 10 })),
       h("button", {}, "Add schedule"));
+
+    const editBox = h("div", { class: "mt10", hidden: true },
+      profileForm("Save profile", p, async (payload) => {
+        await api(`console/profiles/${p.id}`, { method: "PATCH", json: payload });
+        toast("Profile updated"); await reload();
+      }));
       
     const what = p.kind === "comprehensive" ? "all cases" : [p.tag ? `cases tagged ${p.tag}` : null, p.paths.length ? `tests in ${p.paths.join(", ")}` : null].filter(Boolean).join(" and ");
     const runner = p.mode === "playwright"
@@ -351,14 +391,16 @@ async function profilesTab(app) {
         h("span", { class: "tag" }, p.kind),
         h("span", { class: "small muted" }, what, " · ", runner, ` · timeout ${p.timeoutMinutes} min · ${p.automatedCases} automated, ${p.manualCases} manual`),
         h("span", { class: "spacer" }),
+        h("button", { type: "button", onclick: () => { editBox.hidden = !editBox.hidden; } }, "Edit"),
         h("button", { class: "danger", onclick: action(async () => {
           if (!confirm(`Delete profile ${p.name} and its schedules?`)) return;
-          await api(`console/profiles/${p.id}`, { method: "DELETE" }); reload();
+          await api(`console/profiles/${p.id}`, { method: "DELETE" }); await reload();
         }) }, "Delete")),
+      editBox,
       h("div", { class: "row mt8", style: "background: var(--bloo-ink-2); padding: 12px 14px; border-radius: var(--bloo-radius-md); border: 1px solid var(--bloo-rule);" },
         runAgent, "pool", pool, "branch", ref, "site", site, runManual),
       h("h3", {}, "Schedules"),
-      mine.length ? h("table", {}, h("tr", {}, ["Cron (UTC)", "Pool", "Branch", "Next run", "Last run", ""].map((t) => h("th", {}, t))),
+      mine.length ? tbl(["Cron (UTC)", "Pool", "Branch", "Next run", "Last run", ""],
         mine.map((s) => h("tr", {},
           h("td", { class: "mono" }, s.cron),
           h("td", {}, s.pool),
@@ -367,40 +409,17 @@ async function profilesTab(app) {
           h("td", {}, when(s.lastRunAt)),
           h("td", {},
             h("button", { onclick: action(async () => {
-              await api(`console/schedules/${s.id}`, { method: "PATCH", json: { enabled: !s.enabled } }); reload();
+              await api(`console/schedules/${s.id}`, { method: "PATCH", json: { enabled: !s.enabled } }); await reload();
             }) }, s.enabled ? "Pause" : "Resume"), " ",
-            h("button", { class: "danger", onclick: action(async () => { await api(`console/schedules/${s.id}`, { method: "DELETE" }); reload(); }) }, "Delete")))))
+            h("button", { class: "danger", onclick: action(async () => { await api(`console/schedules/${s.id}`, { method: "DELETE" }); await reload(); }) }, "Delete")))))
         : h("p", { class: "small muted" }, "No schedules. Scheduled runs test the application's site address."),
       addSchedule);
   });
 
-  const kind = h("select", { name: "kind" }, h("option", { value: "simple" }, "Simple (a smoke subset)"), h("option", { value: "comprehensive" }, "Comprehensive (all cases)"));
-  const mode = h("select", { name: "mode" }, h("option", { value: "playwright" }, "Playwright"), h("option", { value: "command" }, "Shell command"));
-  const tagF = field("Tag for the subset", h("input", { name: "tag", placeholder: "smoke" }));
-  const pathsF = field("Test files or folders, one per line (optional)", h("textarea", { name: "paths", class: "mono", rows: 2, placeholder: "tests/e2e/dashboard" }));
-  const cmdF = field("Command (run from the repository root)", h("input", { name: "command", class: "mono", size: 40, placeholder: "npm run test:api" }));
-  const sync = () => {
-    tagF.hidden = kind.value !== "simple";
-    pathsF.hidden = kind.value !== "simple" || mode.value !== "playwright";
-    cmdF.hidden = mode.value !== "command";
-  };
-  kind.addEventListener("change", sync); mode.addEventListener("change", sync); sync();
-  
-  const create = h("form", { class: "stack", onsubmit: action(async (e) => {
-    const f = formData(e.target);
-    const paths = f.kind === "simple" && f.mode === "playwright" ? lines(f.paths) : [];
-    const tag = f.kind === "simple" ? (f.tag.trim() || (paths.length ? null : "smoke")) : undefined;
-    await api(`console/applications/${app.id}/profiles`, { method: "POST", json: { name: f.name, kind: f.kind, mode: f.mode, tag, paths,
-      command: f.mode === "command" ? f.command : undefined, timeoutMinutes: f.timeoutMinutes } });
-    toast("Profile added"); reload();
-  }) },
-    h("div", { class: "row" },
-      field("Name", h("input", { name: "name", required: true, placeholder: "Smoke" })),
-      field("Kind", kind), tagF, field("Runner", mode), cmdF,
-      field("Timeout (min)", h("input", { name: "timeoutMinutes", type: "number", min: "1", max: "1440", placeholder: "60", size: 5 }))),
-    pathsF,
-    h("p", { class: "small muted" }, "A simple profile runs tests tagged with its tag, in its paths, or both. Leave tag empty to run paths alone."),
-    h("div", {}, h("button", { class: "primary" }, "Add profile")));
+  const create = profileForm("Add profile", null, async (payload) => {
+    await api(`console/applications/${app.id}/profiles`, { method: "POST", json: payload });
+    toast("Profile added"); await reload();
+  });
     
   return [
     profiles.length ? cards : h("p", { class: "card muted" }, "No profiles yet. Add a simple smoke profile and a comprehensive one."),
@@ -414,41 +433,71 @@ export function countsLine(c = {}) {
 }
 
 async function runsTab(app) {
-  const table = h("table", {}, h("tr", {}, ["Started", "Profile", "Kind", "Trigger", "Status", "Results", "Agent", "Took"].map((t) => h("th", {}, t))));
+  const statusSel = h("select", { "aria-label": "Filter by status" },
+    [["", "All statuses"], ["passed", "Passed"], ["failed", "Failed"], ["running", "Running"], ["queued", "Queued"], ["error", "Error"], ["cancelled", "Cancelled"]].map(([v, l]) => h("option", { value: v }, l)));
+  const kindSel = h("select", { "aria-label": "Filter by kind" },
+    [["", "All kinds"], ["agent", "Agent"], ["manual", "Manual"]].map(([v, l]) => h("option", { value: v }, l)));
+  const table = tbl(["Started", "Profile", "Kind", "Trigger", "Status", "Results", "Agent", "Took"]);
+  const tbody = table.querySelector("tbody");
+  const wrap = h("div");
   const more = h("button", {}, "Load older runs");
+  let allRuns = [];
   let before = null;
+
+  const renderRuns = () => {
+    const st = statusSel.value;
+    const kd = kindSel.value;
+    const shown = allRuns.filter((r) => (!st || r.status === st) && (!kd || r.kind === kd));
+    tbody.replaceChildren(...shown.map((r) => h("tr", {},
+      h("td", {}, h("a", { href: `#/runs/${r.id}` }, when(r.createdAt))),
+      h("td", {}, r.profileName || "—"),
+      h("td", {}, r.kind),
+      h("td", {}, r.trigger, r.triggeredBy ? h("div", { class: "small muted" }, r.triggeredBy) : null),
+      h("td", {}, badge(r.status), r.statusReason ? h("div", { class: "small muted" }, r.statusReason) : null),
+      h("td", {}, countsLine(r.counts)),
+      h("td", {}, r.agentName || "—"),
+      h("td", {}, span(r.startedAt, r.finishedAt)))));
+    wrap.replaceChildren(shown.length
+      ? table
+      : h("p", { class: "card muted" }, allRuns.length ? "No runs match these filters." : "No runs yet. Start one from Profiles and schedules."));
+  };
+
   async function load() {
     const { runs } = await api(`console/applications/${app.id}/runs?limit=50${before ? `&before=${encodeURIComponent(before)}` : ""}`);
-    for (const r of runs) {
-      table.append(h("tr", {},
-        h("td", {}, h("a", { href: `#/runs/${r.id}` }, when(r.createdAt))),
-        h("td", {}, r.profileName || "—"),
-        h("td", {}, r.kind),
-        h("td", {}, r.trigger, r.triggeredBy ? h("div", { class: "small muted" }, r.triggeredBy) : null),
-        h("td", {}, badge(r.status), r.statusReason ? h("div", { class: "small muted" }, r.statusReason) : null),
-        h("td", {}, countsLine(r.counts)),
-        h("td", {}, r.agentName || "—"),
-        h("td", {}, span(r.startedAt, r.finishedAt))));
-    }
+    allRuns.push(...runs);
     before = runs.length ? runs[runs.length - 1].createdAt : before;
     more.hidden = runs.length < 50;
+    renderRuns();
   }
+  statusSel.addEventListener("change", renderRuns);
+  kindSel.addEventListener("change", renderRuns);
   more.addEventListener("click", action(load));
   await load();
-  return [table.children.length > 1 ? table : h("p", { class: "card muted" }, "No runs yet. Start one from Profiles and schedules."), more];
+  return [allRuns.length ? h("div", { class: "row", style: "margin: 0 0 10px;" }, statusSel, kindSel) : null, wrap, more];
 }
 
 async function buildsTab(app) {
   const { builds } = await api(`console/applications/${app.id}/builds`);
-  return builds.length ? h("table", {}, h("tr", {}, ["Build", "Commit", "Tested", "Untested", "Unchanged", "Updated"].map((t) => h("th", {}, t))),
-    builds.map((b) => h("tr", {},
-      h("td", {}, h("a", { href: `#/apps/${app.id}/builds/${encodeURIComponent(b.buildId)}` }, b.buildId)),
-      h("td", { class: "mono" }, b.commit),
-      h("td", {}, b.components.tested),
-      h("td", {}, b.components.untested ? badge("untested") : null, " ", b.components.untested),
-      h("td", {}, b.components.unchanged),
-      h("td", {}, when(b.updatedAt)))))
-    : h("p", { class: "card muted" }, "No builds reported yet. The AT-08b SDK reports builds with a build token from Settings.");
+  if (!builds.length) return h("p", { class: "card muted" }, "No builds reported yet. The AT-08b SDK reports builds with a build token from Settings.");
+  const q = h("input", { type: "search", placeholder: "Search build ID or commit…", size: 28, "aria-label": "Search builds" });
+  const wrap = h("div");
+  const renderBuilds = () => {
+    const text = q.value.trim().toLowerCase();
+    const shown = builds.filter((b) => !text || b.buildId.toLowerCase().includes(text) || b.commit.toLowerCase().includes(text));
+    wrap.replaceChildren(shown.length
+      ? tbl(["Build", "Commit", "Tested", "Untested", "Unchanged", "Updated"],
+        shown.map((b) => h("tr", {},
+          h("td", {}, h("a", { href: `#/apps/${app.id}/builds/${encodeURIComponent(b.buildId)}` }, b.buildId)),
+          h("td", { class: "mono" }, b.commit),
+          h("td", {}, b.components.tested),
+          h("td", {}, b.components.untested ? badge("untested") : null, " ", b.components.untested),
+          h("td", {}, b.components.unchanged),
+          h("td", {}, when(b.updatedAt)))))
+      : h("p", { class: "card muted" }, "No builds match your search."));
+  };
+  q.addEventListener("input", renderBuilds);
+  renderBuilds();
+  return [h("div", { class: "row", style: "margin: 0 0 10px;" }, q), wrap];
 }
 
 export async function buildView(appId, buildId) {
@@ -459,7 +508,7 @@ export async function buildView(appId, buildId) {
     h("div", { class: "eyebrow" }, "BUILD ARTIFACT"),
     h("h1", {}, `Build ${b.buildId}`),
     h("p", { class: "mono small muted" }, `commit ${b.commit} · reported ${when(b.createdAt)} · updated ${when(b.updatedAt)}`),
-    h("table", {}, h("tr", {}, ["Component", "Changed", "State", "Tests"].map((t) => h("th", {}, t))),
+    tbl(["Component", "Changed", "State", "Tests"],
       b.components.map((c) => h("tr", {},
         h("td", {}, c.name),
         h("td", {}, c.changed ? "yes" : "no"),
@@ -470,7 +519,7 @@ export async function buildView(appId, buildId) {
 async function settingsTab(app) {
   const reload = () => appView(app.id, "settings");
   const edit = h("form", { class: "stack", onsubmit: action(async (e) => {
-    await api(`console/applications/${app.id}`, { method: "PATCH", json: formData(e.target) }); toast("Saved"); reload();
+    await api(`console/applications/${app.id}`, { method: "PATCH", json: formData(e.target) }); toast("Saved"); await reload();
   }) },
     field("Name", h("input", { name: "name", value: app.name, required: true })),
     field("Test repository (agents clone it)", h("input", { name: "repoUrl", value: app.repoUrl })),
@@ -489,7 +538,7 @@ async function settingsTab(app) {
     field("Name", h("input", { name: "name", required: true, placeholder: "GitHub Actions" })),
     h("button", { class: "primary" }, "New build token"));
     
-  const confirmName = h("input", { placeholder: app.name });
+  const confirmName = h("input", { placeholder: app.name, "aria-label": "Confirm application name" });
   const del = h("button", { class: "danger", onclick: action(async () => {
     if (confirmName.value !== app.name) throw new Error("Type the application's name to delete it");
     await api(`console/applications/${app.id}`, { method: "DELETE" }); location.hash = "#/";
@@ -499,15 +548,15 @@ async function settingsTab(app) {
     h("div", { class: "card" }, edit),
     h("h2", {}, "Build tokens"),
     h("div", { class: "card" }, newTok, shown,
-      tokens.length ? h("table", { class: "mt10" }, h("tr", {}, ["Name", "Created", "Last used", ""].map((t) => h("th", {}, t))),
+      tokens.length ? tbl(["Name", "Created", "Last used", ""],
         tokens.map((t) => h("tr", {},
           h("td", {}, t.name),
           h("td", {}, when(t.createdAt), h("div", { class: "small muted" }, t.createdBy)),
           h("td", {}, when(t.lastUsedAt)),
           h("td", {}, t.revokedAt ? badge("revoked") : h("button", { class: "danger", onclick: action(async () => {
             if (!confirm(`Revoke ${t.name}?`)) return;
-            await api(`console/build-tokens/${t.id}/revoke`, { method: "POST" }); reload();
-          }) }, "Revoke"))))) : null),
+            await api(`console/build-tokens/${t.id}/revoke`, { method: "POST" }); await reload();
+          }) }, "Revoke")))), { class: "mt10" }) : null),
     h("h2", {}, "Delete"),
     h("div", { class: "card" },
       h("p", { class: "small muted" }, "Deletes every case, profile, schedule, run, build and file of this application."),
@@ -521,29 +570,35 @@ export async function caseView(caseId) {
   const mount = view();
   const [c, { results: history }] = await Promise.all([api(`console/cases/${caseId}`), api(`console/cases/${caseId}/results?limit=20`)]);
   const app = await api(`console/applications/${c.applicationId}`);
+  const typeSel = h("select", { name: "type" }, Object.entries(TYPES).map(([v, l]) => h("option", { value: v, selected: v === c.type }, l)));
+  const keyField = field("Key", h("input", { name: "key", value: c.key || "", class: "mono" }));
+  const shotFields = h("div", { class: "row" },
+    field("Screenshot file name", h("input", { name: "screenshotName", value: c.screenshotName || "screenshot.png" })),
+    field("Allowed difference (%)", h("input", { name: "thresholdPct", type: "number", step: "0.01", min: "0", max: "100", value: String(+((c.diffThreshold ?? 0.001) * 100).toFixed(4)) })));
+  const sync = () => { shotFields.hidden = typeSel.value !== "screenshot"; keyField.hidden = typeSel.value === "manual"; };
+  typeSel.addEventListener("change", sync);
+  sync();
   const form = h("form", { class: "stack", onsubmit: action(async (e) => {
     const f = formData(e.target);
     const json = { title: f.title, ref: f.ref || null, feature: f.feature, priority: f.priority || null, description: f.description,
       steps: f.steps, expected: f.expected, scriptRef: f.scriptRef, tags: splitTags(f.tags), type: f.type };
     if (f.type !== "manual") json.key = f.key || null;
     if (f.type === "screenshot") { json.screenshotName = f.screenshotName || "screenshot.png"; if (f.thresholdPct !== undefined) json.diffThreshold = f.thresholdPct / 100; }
-    await api(`console/cases/${c.id}`, { method: "PATCH", json }); toast("Saved"); caseView(c.id);
+    await api(`console/cases/${c.id}`, { method: "PATCH", json }); toast("Saved"); await caseView(c.id);
   }) },
     h("div", { class: "row" },
-      field("Type", h("select", { name: "type" }, Object.entries(TYPES).map(([v, l]) => h("option", { value: v, selected: v === c.type }, l)))),
+      field("Type", typeSel),
       field("Case ID", h("input", { name: "ref", value: c.ref || "", class: "mono", size: 10 })),
       field("Page or feature", h("input", { name: "feature", value: c.feature })),
       field("Priority", h("select", { name: "priority" }, h("option", { value: "" }, "none"), ["P0", "P1", "P2"].map((p) => h("option", { value: p, selected: p === c.priority }, p))))),
     field("Title", h("input", { name: "title", value: c.title, required: true })),
-    field("Key", h("input", { name: "key", value: c.key || "", class: "mono" })),
+    keyField,
     field("Description", h("textarea", { name: "description", value: c.description })),
     field("Steps", h("textarea", { name: "steps", value: c.steps })),
     field("Expected result", h("textarea", { name: "expected", value: c.expected })),
     field("Script reference", h("input", { name: "scriptRef", value: c.scriptRef })),
     field("Tags", h("input", { name: "tags", value: c.tags.join(" ") })),
-    c.type === "screenshot" ? h("div", { class: "row" },
-      field("Screenshot file name", h("input", { name: "screenshotName", value: c.screenshotName })),
-      field("Allowed difference (%)", h("input", { name: "thresholdPct", type: "number", step: "0.01", min: "0", max: "100", value: String(+(c.diffThreshold * 100).toFixed(4)) }))) : null,
+    shotFields,
     h("div", { class: "row" },
       h("button", { class: "primary" }, "Save"),
       h("span", { class: "spacer" }),
@@ -553,7 +608,7 @@ export async function caseView(caseId) {
       }) }, "Delete case")));
       
   const historyTable = history.length
-    ? h("table", {}, h("tr", {}, ["When", "Run", "Result", "Details", "Took"].map((t) => h("th", {}, t))),
+    ? tbl(["When", "Run", "Result", "Details", "Took"],
       history.map((r) => h("tr", {},
         h("td", {}, when(r.at)),
         h("td", {}, h("a", { href: `#/runs/${r.runId}` }, r.profileName || r.runId),

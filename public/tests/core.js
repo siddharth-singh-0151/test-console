@@ -166,6 +166,13 @@ export function field(label, input) {
   return h("label", {}, label, input);
 }
 
+/** Accessible data table with <thead>, <th scope="col">, and <tbody>. */
+export function tbl(headers, rows = [], attrs = {}) {
+  const head = h("thead", {}, h("tr", {}, headers.map((t) => h("th", { scope: "col" }, t))));
+  const body = h("tbody", {}, rows);
+  return h("table", attrs, head, body);
+}
+
 export function secretBox(title, value, note) {
   const input = h("input", { class: "mono", value, readonly: true, size: Math.min(value.length, 70) });
   return h("div", { class: "secret" },
@@ -182,18 +189,31 @@ export function secretBox(title, value, note) {
 export function lightbox(items, index = 0) {
   if (!Array.isArray(items) || !items.length) return;
   document.querySelector(".lb-overlay")?.remove();
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let i = Math.max(0, Math.min(index, items.length - 1));
   const stage = h("div", { class: "lb-stage" });
   const caption = h("div", { class: "lb-caption" });
-  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKey);
+    if (prevFocus && prevFocus.isConnected) prevFocus.focus();
+  };
   const go = (d) => { i = (i + d + items.length) % items.length; render(); };
   const onKey = (e) => {
     if (e.key === "Escape") close();
     else if (e.key === "ArrowLeft") go(-1);
     else if (e.key === "ArrowRight") go(1);
+    else if (e.key === "Tab") {
+      const focusable = [...overlay.querySelectorAll("button:not([hidden]), a[href], video[controls]")].filter((el) => el.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
   };
   const prev = h("button", { class: "lb-nav", "aria-label": "Previous", onclick: (e) => { e.stopPropagation(); go(-1); } }, "‹");
   const next = h("button", { class: "lb-nav", "aria-label": "Next", onclick: (e) => { e.stopPropagation(); go(1); } }, "›");
+  const closeBtn = h("button", { class: "lb-close", "aria-label": "Close", onclick: close }, "✕");
   const render = () => {
     const it = items[i];
     stage.replaceChildren(it.kind === "video"
@@ -205,14 +225,15 @@ export function lightbox(items, index = 0) {
       h("a", { class: "lb-open", href: it.src, target: "_blank", rel: "noopener" }, "Open original ↗"));
     prev.hidden = next.hidden = items.length < 2;
   };
-  const overlay = h("div", { class: "lb-overlay", onclick: close },
-    h("button", { class: "lb-close", "aria-label": "Close", onclick: close }, "✕"),
+  const overlay = h("div", { class: "lb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Media viewer", onclick: close },
+    closeBtn,
     prev,
     h("div", { class: "lb-frame", onclick: (e) => e.stopPropagation() }, stage, caption),
     next);
   document.addEventListener("keydown", onKey);
   document.body.append(overlay);
   render();
+  closeBtn.focus();
 }
 
 function showSignIn() {
