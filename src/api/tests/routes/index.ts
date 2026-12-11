@@ -23,6 +23,8 @@ import consoleBuildtokensCreate from "./console-buildtokens-create";
 import consoleBuildtokensList from "./console-buildtokens-list";
 import consoleBuildtokensRevoke from "./console-buildtokens-revoke";
 import consoleCasesBaseline from "./console-cases-baseline";
+import consoleCasesBaselineClear from "./console-cases-baseline-clear";
+import consoleCasesBaselineUpload from "./console-cases-baseline-upload";
 import consoleCasesCreate from "./console-cases-create";
 import consoleCasesDelete from "./console-cases-delete";
 import consoleCasesGet from "./console-cases-get";
@@ -30,6 +32,7 @@ import consoleCasesList from "./console-cases-list";
 import consoleCasesResults from "./console-cases-results";
 import consoleCasesUpdate from "./console-cases-update";
 import consoleFilesApprove from "./console-files-approve";
+import consoleFilesDelete from "./console-files-delete";
 import consoleFilesDiff from "./console-files-diff";
 import consoleFilesGet from "./console-files-get";
 import consoleImportCatalogue from "./console-import-catalogue";
@@ -46,6 +49,7 @@ import consoleResultsFiles from "./console-results-files";
 import consoleResultsLog from "./console-results-log";
 import consoleResultsUpdate from "./console-results-update";
 import consoleRunsCancel from "./console-runs-cancel";
+import consoleRunsDelete from "./console-runs-delete";
 import consoleRunsFinish from "./console-runs-finish";
 import consoleRunsGet from "./console-runs-get";
 import consoleRunsList from "./console-runs-list";
@@ -77,6 +81,8 @@ export const routes: Route[] = [
   consoleBuildtokensList,
   consoleBuildtokensRevoke,
   consoleCasesBaseline,
+  consoleCasesBaselineClear,
+  consoleCasesBaselineUpload,
   consoleCasesCreate,
   consoleCasesDelete,
   consoleCasesGet,
@@ -84,6 +90,7 @@ export const routes: Route[] = [
   consoleCasesResults,
   consoleCasesUpdate,
   consoleFilesApprove,
+  consoleFilesDelete,
   consoleFilesDiff,
   consoleFilesGet,
   consoleImportCatalogue,
@@ -100,6 +107,7 @@ export const routes: Route[] = [
   consoleResultsLog,
   consoleResultsUpdate,
   consoleRunsCancel,
+  consoleRunsDelete,
   consoleRunsFinish,
   consoleRunsGet,
   consoleRunsList,

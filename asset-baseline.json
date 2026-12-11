@@ -1,9 +1,9 @@
 {
-  "/tests/app-view.js": "b3798cbaf21fe226281210f77b3c08f2e964cac320191978d130c710d419a588",
-  "/tests/app.js": "ff450c32d83ddebb5f54501c6900f16d652b44e1cd90d7bef5a9c8ad5a6b6801",
+  "/tests/app-view.js": "11e9c1467005f89a7a7670ca7441aa506584bb249876d1f07b6c571f8df502ef",
+  "/tests/app.js": "1fdef3e5d44fd096e0c2d923ca6f6576ce182c132370a9a65d62556d0c79e2a2",
   "/tests/bloo-wordmark.svg": "19b60e427e02631ee9207c8f2b4fc57fe9e6319eb2cda748ce4564b17d6d7089",
   "/tests/core.js": "5569c7c652dcfdd865c614c210f582c15982b8f159298b0e780a08814550d15e",
-  "/tests/index.html": "25a8b841cdb4701855239a8ac08f44cbf56013ddc14d714e137f5ba3567dfdb9",
-  "/tests/run-view.js": "1452f70e0f491268fcb237537d122322167b296b5a9f7a95803b7a52ee2e669d",
-  "/tests/styles.css": "336394f6e298f89496750b5a5c16a980ee52822058937ee6bae9904f2fc754a2"
+  "/tests/index.html": "9a34aff9551e7c0b78c2c6943b368da06eff8a28496aaed942d80e71efe7629f",
+  "/tests/run-view.js": "d7713bc70a00432ebdc1c06cb71a854cad6b8a712e22ca089a3d63f9aac9b51d",
+  "/tests/styles.css": "6eefdd56a41df51a5f012865fb3ffed57ac68f7fbfe8fdec4d86b7c87e06bdf4"
 }

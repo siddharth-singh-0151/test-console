@@ -37,7 +37,13 @@ export async function runView(runId, { polling = false } = {}) {
       run.kind === "agent" && live ? h("button", { class: "danger", onclick: action(async () => {
         if (!confirm("Cancel this run? The agent is told to stop at its next heartbeat.")) return;
         await api(`console/runs/${run.id}/cancel`, { method: "POST" }); await runView(run.id);
-      }) }, "Cancel run") : null),
+      }) }, "Cancel run") : null,
+      h("button", { class: "danger", onclick: action(async () => {
+        if (!confirm("Delete this run with its results, logs and files? This can't be undone.")) return;
+        stopRefresh();
+        await api(`console/runs/${run.id}`, { method: "DELETE" });
+        toast("Run deleted"); location.hash = `#/apps/${app.id}/runs`;
+      }) }, "Delete run")),
     run.statusReason ? h("div", { class: "error-box", style: "margin-bottom: 16px;" }, run.statusReason) : null,
     summary(run, data.build, app),
     liveOutput(run),
@@ -93,6 +99,20 @@ function zoom(imgNode, items, idx) {
 function fileChip(f) {
   return h("a", { class: "file-chip", href: mediaSrc(f), target: "_blank", rel: "noopener" },
     h("span", { class: "file-ico" }, "⤓"), f.name, h("span", { class: "muted" }, `${Math.ceil(f.size / 1024)} KB`));
+}
+
+/** A manual run's attachments: thumbnails or chips, each with a Remove control while the run is open. */
+function manualAttachments(files, open, runId) {
+  if (!files.length) return null;
+  const media = files.filter(isMedia);
+  const items = mediaItems(media);
+  return h("div", { class: "attachments" }, files.map((f) =>
+    h("div", { class: "attach-item" },
+      isMedia(f) ? tile(f, items, media.indexOf(f)) : fileChip(f),
+      open ? h("button", { type: "button", class: "danger small", onclick: action(async () => {
+        if (!confirm(`Remove attachment ${f.name}?`)) return;
+        await api(`console/files/${f.id}`, { method: "DELETE" }); toast("Attachment removed"); await runView(runId);
+      }) }, "Remove") : null)));
 }
 
 /** The media and files of one place, inline: thumbnails that enlarge, chips for other files. */
@@ -251,7 +271,7 @@ function checklist({ run, results, files }) {
         r.steps ? h("div", { class: "steps" }, r.steps) : null,
         r.expected ? h("div", { class: "expected small" }, h("strong", {}, "Expected: "), r.expected) : null,
         h("div", { class: "mt6" }, notes),
-        h("div", { class: "row small mt6" }, mine.length ? fileCell(mine) : null, open ? ["Attach a screenshot: ", upload] : null),
+        h("div", { class: "row small mt6" }, manualAttachments(mine, open, run.id), open ? ["Attach a screenshot: ", upload] : null),
         r.checkedBy ? h("div", { class: "small muted mt6" }, `${r.status} by ${r.checkedBy}, ${when(r.checkedAt)}`) : r.reason ? h("div", { class: "small muted mt6" }, r.reason) : null),
       h("div", { class: "row top" }, open
         ? [["passed", "Pass"], ["failed", "Fail"], ["skipped", "Skip"]].map(([s, l]) => h("button", { class: `${s === "passed" ? "pass" : s === "failed" ? "fail" : "skip"} ${r.status === s ? "on" : ""}`, onclick: set(r.status === s ? "pending" : s) }, l))

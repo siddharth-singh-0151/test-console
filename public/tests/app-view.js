@@ -401,17 +401,33 @@ async function profilesTab(app) {
         runAgent, "pool", pool, "branch", ref, "site", site, runManual),
       h("h3", {}, "Schedules"),
       mine.length ? tbl(["Cron (UTC)", "Pool", "Branch", "Next run", "Last run", ""],
-        mine.map((s) => h("tr", {},
-          h("td", { class: "mono" }, s.cron),
-          h("td", {}, s.pool),
-          h("td", {}, s.ref || app.defaultRef || "default"),
-          h("td", {}, s.enabled ? when(s.nextRunAt) : "paused"),
-          h("td", {}, when(s.lastRunAt)),
-          h("td", {},
-            h("button", { onclick: action(async () => {
-              await api(`console/schedules/${s.id}`, { method: "PATCH", json: { enabled: !s.enabled } }); await reload();
-            }) }, s.enabled ? "Pause" : "Resume"), " ",
-            h("button", { class: "danger", onclick: action(async () => { await api(`console/schedules/${s.id}`, { method: "DELETE" }); await reload(); }) }, "Delete")))))
+        mine.flatMap((s) => {
+          const form = h("form", { class: "inline", onsubmit: action(async (e) => {
+            e.preventDefault();
+            const f = formData(e.target);
+            await api(`console/schedules/${s.id}`, { method: "PATCH", json: { cron: f.cron, pool: f.pool || "default", ref: f.ref || null } });
+            toast("Schedule updated"); await reload();
+          }) },
+            field("Cron (UTC)", h("input", { name: "cron", required: true, value: s.cron, class: "mono", size: 14 })),
+            field("Agent pool", h("input", { name: "pool", value: s.pool, size: 10 })),
+            field("Branch", h("input", { name: "ref", value: s.ref || "", placeholder: app.defaultRef || "default", size: 10 })),
+            h("button", {}, "Save"),
+            h("button", { type: "button", onclick: () => { editRow.hidden = true; } }, "Cancel"));
+          const editRow = h("tr", { hidden: true }, h("td", { colspan: 6 }, form));
+          const row = h("tr", {},
+            h("td", { class: "mono" }, s.cron),
+            h("td", {}, s.pool),
+            h("td", {}, s.ref || app.defaultRef || "default"),
+            h("td", {}, s.enabled ? when(s.nextRunAt) : "paused"),
+            h("td", {}, when(s.lastRunAt)),
+            h("td", {},
+              h("button", { type: "button", onclick: () => { editRow.hidden = !editRow.hidden; } }, "Edit"), " ",
+              h("button", { onclick: action(async () => {
+                await api(`console/schedules/${s.id}`, { method: "PATCH", json: { enabled: !s.enabled } }); await reload();
+              }) }, s.enabled ? "Pause" : "Resume"), " ",
+              h("button", { class: "danger", onclick: action(async () => { await api(`console/schedules/${s.id}`, { method: "DELETE" }); await reload(); }) }, "Delete")));
+          return [row, editRow];
+        }))
         : h("p", { class: "small muted" }, "No schedules. Scheduled runs test the application's site address."),
       addSchedule);
   });
@@ -443,6 +459,7 @@ async function runsTab(app) {
   const more = h("button", {}, "Load older runs");
   let allRuns = [];
   let before = null;
+  let beforeId = null;
 
   const renderRuns = () => {
     const st = statusSel.value;
@@ -463,9 +480,14 @@ async function runsTab(app) {
   };
 
   async function load() {
-    const { runs } = await api(`console/applications/${app.id}/runs?limit=50${before ? `&before=${encodeURIComponent(before)}` : ""}`);
+    // Pass beforeId alongside before so paging is stable when several runs share the same second.
+    const cursor = before ? `&before=${encodeURIComponent(before)}&beforeId=${encodeURIComponent(beforeId)}` : "";
+    const { runs } = await api(`console/applications/${app.id}/runs?limit=50${cursor}`);
     allRuns.push(...runs);
-    before = runs.length ? runs[runs.length - 1].createdAt : before;
+    if (runs.length) {
+      before = runs[runs.length - 1].createdAt;
+      beforeId = runs[runs.length - 1].id;
+    }
     more.hidden = runs.length < 50;
     renderRuns();
   }
@@ -479,15 +501,22 @@ async function runsTab(app) {
 async function buildsTab(app) {
   const { builds } = await api(`console/applications/${app.id}/builds`);
   if (!builds.length) return h("p", { class: "card muted" }, "No builds reported yet. The AT-08b SDK reports builds with a build token from Settings.");
-  const q = h("input", { type: "search", placeholder: "Search build ID or commit…", size: 28, "aria-label": "Search builds" });
+  const q = h("input", { type: "search", placeholder: "Search build ID, commit or branch…", size: 28, "aria-label": "Search builds" });
+  const branches = [...new Set(builds.map((b) => b.branch).filter(Boolean))].sort();
+  const branchSel = h("select", { "aria-label": "Filter by branch" },
+    h("option", { value: "" }, "All branches"), branches.map((br) => h("option", { value: br }, br)));
   const wrap = h("div");
   const renderBuilds = () => {
     const text = q.value.trim().toLowerCase();
-    const shown = builds.filter((b) => !text || b.buildId.toLowerCase().includes(text) || b.commit.toLowerCase().includes(text));
+    const br = branchSel.value;
+    const shown = builds.filter((b) =>
+      (!br || b.branch === br) &&
+      (!text || b.buildId.toLowerCase().includes(text) || b.commit.toLowerCase().includes(text) || (b.branch || "").toLowerCase().includes(text)));
     wrap.replaceChildren(shown.length
-      ? tbl(["Build", "Commit", "Tested", "Untested", "Unchanged", "Updated"],
+      ? tbl(["Build", "Branch", "Commit", "Tested", "Untested", "Unchanged", "Updated"],
         shown.map((b) => h("tr", {},
           h("td", {}, h("a", { href: `#/apps/${app.id}/builds/${encodeURIComponent(b.buildId)}` }, b.buildId)),
+          h("td", {}, b.branch || "—"),
           h("td", { class: "mono" }, b.commit),
           h("td", {}, b.components.tested),
           h("td", {}, b.components.untested ? badge("untested") : null, " ", b.components.untested),
@@ -496,8 +525,9 @@ async function buildsTab(app) {
       : h("p", { class: "card muted" }, "No builds match your search."));
   };
   q.addEventListener("input", renderBuilds);
+  branchSel.addEventListener("change", renderBuilds);
   renderBuilds();
-  return [h("div", { class: "row", style: "margin: 0 0 10px;" }, q), wrap];
+  return [h("div", { class: "row", style: "margin: 0 0 10px;" }, q, branches.length ? branchSel : null), wrap];
 }
 
 export async function buildView(appId, buildId) {
@@ -507,7 +537,7 @@ export async function buildView(appId, buildId) {
     breadcrumb(h("a", { href: `#/apps/${appId}/builds` }, "Builds"), h("span", {}, b.buildId)),
     h("div", { class: "eyebrow" }, "BUILD ARTIFACT"),
     h("h1", {}, `Build ${b.buildId}`),
-    h("p", { class: "mono small muted" }, `commit ${b.commit} · reported ${when(b.createdAt)} · updated ${when(b.updatedAt)}`),
+    h("p", { class: "mono small muted" }, `commit ${b.commit}${b.branch ? ` · branch ${b.branch}` : ""} · reported ${when(b.createdAt)} · updated ${when(b.updatedAt)}`),
     tbl(["Component", "Changed", "State", "Tests"],
       b.components.map((c) => h("tr", {},
         h("td", {}, c.name),
@@ -630,9 +660,22 @@ export async function caseView(caseId) {
     h("div", { class: "card" }, form),
     c.type === "screenshot" ? h("div", { class: "card" }, h("h2", {}, "Approved baseline"),
       c.baseline ? [
-        h("p", { class: "small muted" }, `${c.baseline.width}×${c.baseline.height}, approved by ${c.baseline.approvedBy} on ${when(c.baseline.approvedAt)}. Runs fail when more than ${pct(c.diffThreshold)} of pixels differ.`),
+        h("p", { class: "small muted" }, `${c.baseline.width}×${c.baseline.height}, set by ${c.baseline.approvedBy} on ${when(c.baseline.approvedAt)}. Runs fail when more than ${pct(c.diffThreshold)} of pixels differ.`),
         h("img", { class: "thumb", src: new URL(`api/console/cases/${c.id}/baseline`, location.href.split("#")[0]).href, alt: "Approved baseline" })
-      ] : h("p", { class: "small muted" }, `No baseline yet. Upload ${c.screenshotName} from a run, then approve it in the run detail.`)) : null);
+      ] : h("p", { class: "small muted" }, `No baseline yet. Approve ${c.screenshotName} from a run, or upload one directly below.`),
+      h("form", { class: "inline mt10", onsubmit: action(async (e) => {
+        e.preventDefault();
+        const file = e.target.querySelector("input[type=file]").files[0];
+        if (!file) { toast("Choose a PNG first", true); return; }
+        await api(`console/cases/${c.id}/baseline`, { method: "POST", body: file, headers: { "Content-Type": "image/png" } });
+        toast("Baseline updated"); await caseView(c.id);
+      }) },
+        h("input", { type: "file", accept: "image/png", "aria-label": "Baseline PNG" }),
+        h("button", {}, "Upload baseline"),
+        c.baseline ? h("button", { type: "button", class: "danger", onclick: action(async () => {
+          if (!confirm("Remove this baseline? Future runs will have nothing to compare against until a new one is set.")) return;
+          await api(`console/cases/${c.id}/baseline`, { method: "DELETE" }); toast("Baseline removed"); await caseView(c.id);
+        }) }, "Clear baseline") : null)) : null);
 }
 
 export { duration };

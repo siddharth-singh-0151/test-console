@@ -101,7 +101,8 @@ export function tagList(value: unknown, path = "tags"): string[] {
   return [...out];
 }
 
-const TAG = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+/** A stored tag: 1-64 characters from a-z 0-9 . _ : - , starting with a letter or digit. */
+export const TAG = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 
 /** "@Smoke " -> "smoke". Playwright tags start with @; the console stores them without it. */
 export function normaliseTag(t: string): string {
@@ -118,6 +119,7 @@ export const PATTERNS = {
   artifactName: { pattern: /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/, max: 200, patternHint: "must be 1-200 characters from A-Z a-z 0-9 . _ -, starting with a letter or digit" },
   buildId: { pattern: /^[A-Za-z0-9._-]{1,100}$/, max: 100, patternHint: "must be 1-100 characters from A-Z a-z 0-9 . _ -" },
   caseId: { pattern: /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/, max: 40, patternHint: "must be 1-40 characters from A-Z a-z 0-9 . _ -, starting with a letter or digit" },
+  pollToken: { pattern: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, max: 128, patternHint: "must be 1-128 characters from A-Z a-z 0-9 . _ -, starting with a letter or digit" },
 } satisfies Record<string, StrOpts>;
 
 /** An http(s) address without user name or password, for example the site under test. */

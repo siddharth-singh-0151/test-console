@@ -9,7 +9,10 @@ import type { ImportedCase } from "./import";
  * A case's type is never changed by an import (a screenshot case stays a screenshot case).
  */
 export async function upsertCases(env: Env, applicationId: string, items: ImportedCase[], type: "playwright" | "manual") {
-  const existing = await env.DB.prepare("SELECT * FROM tc_cases WHERE application_id = ?").bind(applicationId).all<CaseRow>();
+  // Only the columns matching and updating need, not the full row (description/expected/baseline…).
+  const existing = await env.DB.prepare(
+    "SELECT id, type, ref, key, title, steps, script_ref, tags FROM tc_cases WHERE application_id = ?",
+  ).bind(applicationId).all<CaseRow>();
   const match = new Map<string, CaseRow>();
   for (const c of existing.results) {
     if (type === "playwright" && c.key) match.set(c.key, c);
@@ -22,7 +25,8 @@ export async function upsertCases(env: Env, applicationId: string, items: Import
   for (const item of items) {
     const found = match.get(type === "playwright" ? item.key! : item.title);
     if (found) {
-      const tags = JSON.stringify([...new Set([...(JSON.parse(found.tags) as string[]), ...item.tags])]);
+      // Cap merged tags at 50, as the catalogue import does, so repeated imports can't grow them without bound.
+      const tags = JSON.stringify([...new Set([...(JSON.parse(found.tags) as string[]), ...item.tags])].slice(0, 50));
       const steps = type === "manual" ? item.steps : found.steps;
       const title = type === "playwright" ? item.title : found.title;
       const scriptRef = type === "playwright" ? item.scriptRef : found.script_ref;

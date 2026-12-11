@@ -11,6 +11,7 @@
 // The agent token is saved to --token-file (default .stub-agent-token, mode 600) so later
 // starts skip registration.
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir, hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -225,7 +226,10 @@ async function main() {
   const token = await agentToken();
   const pollMs = Number(opt["poll-seconds"]) * 1000;
   for (;;) {
-    const res = await call("GET", `/v1/agents/runs/next?pool=${encodeURIComponent(opt.pool)}`, { token });
+    // One idempotency key per logical poll. call() reuses it across its own network retries, so a
+    // lost response replays the same assignment instead of orphaning a just-claimed run.
+    const pollToken = randomUUID();
+    const res = await call("GET", `/v1/agents/runs/next?pool=${encodeURIComponent(opt.pool)}&pollToken=${pollToken}`, { token });
     if (res.status === 200) { await execute(token, await res.json()); if (opt.once) return; continue; }
     if (res.status !== 204) log(`poll: ${res.status} ${await res.text()}`);
     if (opt.once) { log("nothing to run"); return; }

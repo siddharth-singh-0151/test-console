@@ -1,6 +1,6 @@
 import type { Env } from "../../env";
 import { requireAgent, requireBuildToken, requireConsoleUser } from "../../lib/auth";
-import { ApiError, errorResponse } from "../../lib/http";
+import { ApiError, errorResponse, invalid } from "../../lib/http";
 import type { AuthKind, Ctx, Route } from "./route";
 import { routes } from "./routes";
 
@@ -33,7 +33,12 @@ export async function handleApi(request: Request, env: Env, exec: ExecutionConte
       pathMatched = true;
       if (c.route.method !== request.method) continue;
       const params: Record<string, string> = {};
-      c.names.forEach((n, i) => (params[n] = decodeURIComponent(m[i + 1] ?? "")));
+      try {
+        c.names.forEach((n, i) => (params[n] = decodeURIComponent(m[i + 1] ?? "")));
+      } catch (err) {
+        if (err instanceof URIError) throw invalid("malformed URL parameter");
+        throw err;
+      }
       const auth = await authenticate(c.route.auth, request, env);
       return await c.route.handler({ request, env, url, params, exec, auth } as Ctx<AuthKind>);
     }

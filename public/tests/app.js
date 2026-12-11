@@ -214,6 +214,9 @@ async function appsView() {
     await render();
   }) }, "Set up real applications (Adapter & Synapse)");
 
+  // Dev-only convenience: the demo seed helper is shown only on localhost, so it never ships to a
+  // production deployment served from a real host.
+  const dev = ["localhost", "127.0.0.1", "::1", "0.0.0.0"].includes(location.hostname);
   const seedBanner = h("div", { class: "seed-banner" },
     h("div", { class: "seed-banner-text" },
       h("h3", {}, "Exit Gate Setup · Two Real Applications"),
@@ -229,8 +232,8 @@ async function appsView() {
     h("div", { class: "eyebrow" }, "ENGINEERING · ASSURANCE & TESTING"),
     h("h1", {}, "Applications"),
     h("p", { class: "lede muted" }, "Each application under test has its own cases, run profiles, schedules and run history."),
-    applications.length < 2 ? seedBanner : null,
-    h("div", { class: "row", style: "margin: 16px 0 8px;" }, searchInput, h("span", { class: "spacer" }), applications.length >= 2 ? seedBtn : null),
+    dev && applications.length < 2 ? seedBanner : null,
+    h("div", { class: "row", style: "margin: 16px 0 8px;" }, searchInput, h("span", { class: "spacer" }), dev && applications.length >= 2 ? seedBtn : null),
     appGrid,
     h("h2", {}, "Add an application"),
     h("div", { class: "card" }, form));

@@ -32,17 +32,24 @@ export default route({
     const key = `tests/baselines/${c.id}/${newId("bl")}.png`;
     await env.BUCKET.put(key, bytes, { httpMetadata: { contentType: "image/png" } });
     const now = nowIso();
-    await env.DB.batch([
-      env.DB.prepare("UPDATE tc_cases SET baseline_key = ?, baseline_width = ?, baseline_height = ?, baseline_by = ?, baseline_at = ?, updated_at = ? WHERE id = ?")
-        .bind(key, size.width, size.height, user.email, now, now, c.id),
-      env.DB.prepare("UPDATE tc_artifacts SET compare_status = 'match', diff_ratio = 0 WHERE id = ?").bind(f.id),
-      env.DB.prepare(
-        `UPDATE tc_results SET status = CASE WHEN reported_status = 'passed' THEN 'passed' ELSE status END,
-           reason = 'screenshot approved as the new baseline by ' || ?
-         WHERE run_id = ? AND case_id = ? AND (project = ? OR ? = '')`,
-      ).bind(user.email, f.run_id, c.id, f.test_project, f.test_project),
-    ]);
-    if (c.baseline_key) await env.BUCKET.delete(c.baseline_key);
+    let committed = false;
+    try {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE tc_cases SET baseline_key = ?, baseline_width = ?, baseline_height = ?, baseline_by = ?, baseline_at = ?, updated_at = ? WHERE id = ?")
+          .bind(key, size.width, size.height, user.email, now, now, c.id),
+        env.DB.prepare("UPDATE tc_artifacts SET compare_status = 'match', diff_ratio = 0, diff_key = NULL WHERE id = ?").bind(f.id),
+        env.DB.prepare(
+          `UPDATE tc_results SET status = CASE WHEN reported_status = 'passed' THEN 'passed' ELSE status END,
+             reason = CASE WHEN reported_status = 'passed' THEN 'screenshot approved as the new baseline by ' || ? ELSE reason END
+           WHERE run_id = ? AND case_id = ? AND (project = ? OR ? = '')`,
+        ).bind(user.email, f.run_id, c.id, f.test_project, f.test_project),
+      ]);
+      committed = true;
+    } finally {
+      if (!committed) await env.BUCKET.delete(key);
+    }
+    const stale = [c.baseline_key, f.diff_key].filter((k): k is string => Boolean(k));
+    if (stale.length) await env.BUCKET.delete(stale);
     await recomputeRunStatus(env, f.run_id);
     await refreshCases(env, f.run_id);
     return json(caseOut(await getCase(env, c.id)));

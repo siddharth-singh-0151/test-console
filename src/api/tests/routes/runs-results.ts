@@ -134,50 +134,55 @@ export default route({
     const prefix = `tests/runs/${run.id}/${claim}`;
     const logKey = runLog ? `${prefix}/run.log` : null;
     const testLogsKey = Object.keys(testLogs).length ? `${prefix}/test-logs.json` : null;
-    if (logKey) {
-      await env.BUCKET.put(logKey, truncateUtf8(stripAnsi(runLog!), RUN_LOG_MAX, "end"), {
-        httpMetadata: { contentType: "text/plain; charset=utf-8" },
-      });
-    }
-    if (testLogsKey) {
-      await env.BUCKET.put(testLogsKey, JSON.stringify(testLogs), { httpMetadata: { contentType: "application/json" } });
-    }
+    let wonClaim = false;
+    try {
+      if (logKey) {
+        await env.BUCKET.put(logKey, truncateUtf8(stripAnsi(runLog!), RUN_LOG_MAX, "end"), {
+          httpMetadata: { contentType: "text/plain; charset=utf-8" },
+        });
+      }
+      if (testLogsKey) {
+        await env.BUCKET.put(testLogsKey, JSON.stringify(testLogs), { httpMetadata: { contentType: "application/json" } });
+      }
 
-    // One transaction: claim, insert results, set the final status. Inserts and the final
-    // update only take effect for the call whose claim won.
-    const won = "EXISTS (SELECT 1 FROM tc_runs WHERE id = ? AND results_claim = ?)";
-    const statements = [
-      env.DB.prepare(
-        `UPDATE tc_runs SET results_at = ?, results_claim = ?
-         WHERE id = ? AND agent_id = ? AND status = 'running' AND results_at IS NULL`,
-      ).bind(now, claim, run.id, agent.id),
-      ...chunkJson(rows, 900 * KB).map((chunk) =>
+      // One transaction: claim, insert results, set the final status. Inserts and the final
+      // update only take effect for the call whose claim won.
+      const won = "EXISTS (SELECT 1 FROM tc_runs WHERE id = ? AND results_claim = ?)";
+      const statements = [
         env.DB.prepare(
-          `INSERT INTO tc_results (id, run_id, case_id, case_type, case_ref, unknown_ids, name, file, project, component,
-             status, reason, reported_status, duration_ms, error, checks, retries, has_log, position)
-           SELECT value ->> 'id', ?, value ->> 'case_id', value ->> 'case_type', value ->> 'case_ref',
-             value ->> 'unknown_ids', value ->> 'name', value ->> 'file', value ->> 'project', value ->> 'component',
-             value ->> 'status', value ->> 'reason', value ->> 'reported_status', value ->> 'duration_ms',
-             value ->> 'error', value ->> 'checks', value ->> 'retries', value ->> 'has_log', value ->> 'position'
-           FROM json_each(?) WHERE ${won}`,
-        ).bind(run.id, chunk, run.id, claim),
-      ),
-      // The full log replaces the live output; keep the live output if the agent sent no log.
-      env.DB.prepare(
-        `UPDATE tc_runs SET status = ?, reported_status = ?, started_at = ?, finished_at = ?,
-           tested_commit = ?, log_key = ?, test_logs_key = ?, live_log = CASE WHEN ? IS NULL THEN live_log END
-         WHERE id = ? AND results_claim = ?`,
-      ).bind(status, reported, startedAt, finishedAt, commit ?? null, logKey, testLogsKey, logKey, run.id, claim),
-    ];
-    const results = await env.DB.batch(statements);
-    if (results[0]!.meta.changes === 1) {
+          `UPDATE tc_runs SET results_at = ?, results_claim = ?
+           WHERE id = ? AND agent_id = ? AND status = 'running' AND results_at IS NULL`,
+        ).bind(now, claim, run.id, agent.id),
+        ...chunkJson(rows, 900 * KB).map((chunk) =>
+          env.DB.prepare(
+            `INSERT INTO tc_results (id, run_id, case_id, case_type, case_ref, unknown_ids, name, file, project, component,
+               status, reason, reported_status, duration_ms, error, checks, retries, has_log, position)
+             SELECT value ->> 'id', ?, value ->> 'case_id', value ->> 'case_type', value ->> 'case_ref',
+               value ->> 'unknown_ids', value ->> 'name', value ->> 'file', value ->> 'project', value ->> 'component',
+               value ->> 'status', value ->> 'reason', value ->> 'reported_status', value ->> 'duration_ms',
+               value ->> 'error', value ->> 'checks', value ->> 'retries', value ->> 'has_log', value ->> 'position'
+             FROM json_each(?) WHERE ${won}`,
+          ).bind(run.id, chunk, run.id, claim),
+        ),
+        // The full log replaces the live output; keep the live output if the agent sent no log.
+        env.DB.prepare(
+          `UPDATE tc_runs SET status = ?, reported_status = ?, started_at = ?, finished_at = ?,
+             tested_commit = ?, log_key = ?, test_logs_key = ?, live_log = CASE WHEN ? IS NULL THEN live_log END
+           WHERE id = ? AND results_claim = ?`,
+        ).bind(status, reported, startedAt, finishedAt, commit ?? null, logKey, testLogsKey, logKey, run.id, claim),
+      ];
+      const results = await env.DB.batch(statements);
+      wonClaim = results[0]!.meta.changes === 1;
+    } finally {
+      if (!wonClaim) await cleanup(env, [logKey, testLogsKey]);
+    }
+    if (wonClaim) {
       await env.DB.prepare("UPDATE tc_agents SET reported_status = 'idle' WHERE id = ?").bind(agent.id).run();
       await refreshCases(env, run.id);
       return ok();
     }
 
     // Another call won, or the run ended meanwhile.
-    await cleanup(env, [logKey, testLogsKey]);
     const after = await env.DB.prepare("SELECT results_at FROM tc_runs WHERE id = ?").bind(run.id).first<{ results_at: string | null }>();
     if (after?.results_at) return ok();
     throw conflict(`run ${run.id} has ended`);
@@ -254,9 +259,11 @@ function checks(value: unknown, path: string): Check[] {
   });
 }
 
+const UTF8 = new TextEncoder();
+
 function checksJson(list: Check[]): string {
   let json = JSON.stringify(list);
-  while (json.length > CHECKS_MAX && list.length > 1) {
+  while (UTF8.encode(json).byteLength > CHECKS_MAX && list.length > 1) {
     list = list.slice(0, Math.floor(list.length / 2));
     json = JSON.stringify(list);
   }
@@ -269,20 +276,21 @@ function componentTag(c: CaseRow | undefined): string | null {
   return tag ? tag.slice("component:".length) : null;
 }
 
-/** Splits rows into JSON arrays of at most maxBytes each (D1 limits one value to 2 MB). */
+/** Splits rows into JSON arrays of at most maxBytes UTF-8 each (D1 limits one value to 2 MB). */
 function chunkJson(rows: unknown[], maxBytes: number): string[] {
   const chunks: string[] = [];
   let current: string[] = [];
   let size = 2;
   for (const row of rows) {
     const s = JSON.stringify(row);
-    if (current.length && size + s.length + 1 > maxBytes) {
+    const len = UTF8.encode(s).byteLength;
+    if (current.length && size + len + 1 > maxBytes) {
       chunks.push(`[${current.join(",")}]`);
       current = [];
       size = 2;
     }
     current.push(s);
-    size += s.length + 1;
+    size += len + 1;
   }
   if (current.length) chunks.push(`[${current.join(",")}]`);
   return chunks;

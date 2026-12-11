@@ -19,10 +19,18 @@ export default route({
     const id = newId("art");
     const key = `tests/runs/${row.run_id}/manual/${row.id}/${id}/${name}`;
     await env.BUCKET.put(key, bytes, { httpMetadata: { contentType } });
-    await env.DB.prepare(
-      `INSERT INTO tc_artifacts (id, run_id, result_id, name, test_name, content_type, size, r2_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(id, row.run_id, row.id, name, `${row.id}/${id}`, contentType, bytes.byteLength, key, nowIso()).run();
+    let inserted = false;
+    try {
+      const res = await env.DB.prepare(
+        `INSERT INTO tc_artifacts (id, run_id, result_id, name, test_name, content_type, size, r2_key, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM tc_runs WHERE id = ? AND kind = 'manual' AND status = 'running')`,
+      ).bind(id, row.run_id, row.id, name, `${row.id}/${id}`, contentType, bytes.byteLength, key, nowIso(), row.run_id).run();
+      inserted = res.meta.changes === 1;
+    } finally {
+      if (!inserted) await env.BUCKET.delete(key);
+    }
+    if (!inserted) throw conflict("files can only be added to an open manual run");
     return json({ id, name, contentType, size: bytes.byteLength }, 201);
   },
 });

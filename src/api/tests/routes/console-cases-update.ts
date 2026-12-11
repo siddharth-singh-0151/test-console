@@ -10,6 +10,8 @@ export default route({
     const set = setClause({ ...caseInput(object(await readJson(request, 256 * 1024)), existing), updated_at: nowIso() });
     await unique(env.DB.prepare(`UPDATE tc_cases SET ${set.sql} WHERE id = ?`).bind(...set.values, existing.id).run(),
       "a case with this key or case ID already exists in the application");
-    return json(caseOut(await getCase(env, existing.id)));
+    const updated = await getCase(env, existing.id);
+    if (existing.baseline_key && !updated.baseline_key) await env.BUCKET.delete(existing.baseline_key);
+    return json(caseOut(updated));
   },
 });

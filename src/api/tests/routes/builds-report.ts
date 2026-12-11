@@ -1,5 +1,5 @@
 import { conflict, json, MB, nowIso, readJson, tooLarge } from "../../../lib/http";
-import { arr, bool, object, oneOf, PATTERNS, str } from "../../../lib/validate";
+import { arr, bool, nullableStr, object, oneOf, PATTERNS, str } from "../../../lib/validate";
 import { route } from "../route";
 
 const MAX_COMPONENTS = 500;
@@ -14,6 +14,7 @@ export default route({
     const body = object(await readJson(request, 10 * MB));
     const buildId = str(body, "buildId", PATTERNS.buildId);
     const commit = str(body, "commit", { max: 64 });
+    const branch = nullableStr(body, "branch", { max: 200 });
     if (Array.isArray(body.components) && body.components.length > MAX_COMPONENTS) {
       throw tooLarge(`at most ${MAX_COMPONENTS} components per build`);
     }
@@ -47,11 +48,12 @@ export default route({
     if (existing && existing.commit_sha !== commit) {
       throw conflict(`build ${buildId} was first reported for commit ${existing.commit_sha}`);
     }
-    await env.DB.batch([
+    const statements = [
       env.DB.prepare(
-        `INSERT INTO tc_builds (application_id, build_id, commit_sha, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (application_id, build_id) DO UPDATE SET updated_at = excluded.updated_at`,
-      ).bind(app, buildId, commit, now, now),
+        `INSERT INTO tc_builds (application_id, build_id, commit_sha, branch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (application_id, build_id) DO UPDATE SET updated_at = excluded.updated_at,
+           branch = COALESCE(excluded.branch, tc_builds.branch)`,
+      ).bind(app, buildId, commit, branch, now, now),
       ...components.map((c) =>
         env.DB.prepare(
           `INSERT INTO tc_build_components (application_id, build_id, name, changed, tests, updated_at)
@@ -60,7 +62,10 @@ export default route({
              changed = excluded.changed, tests = excluded.tests, updated_at = excluded.updated_at`,
         ).bind(app, buildId, c.name, c.changed ? 1 : 0, JSON.stringify(c.tests), now),
       ),
-    ]);
+    ];
+    for (let i = 0; i < statements.length; i += 100) {
+      await env.DB.batch(statements.slice(i, i + 100));
+    }
     return json({ ok: true }, existing ? 200 : 201);
   },
 });

@@ -25,6 +25,8 @@ export class ApiError extends Error {
   constructor(
     readonly code: ErrorCode,
     message: string,
+    /** Extra response headers, for example Retry-After on a 429. */
+    readonly headers?: Record<string, string>,
   ) {
     super(message);
   }
@@ -49,7 +51,9 @@ export function ok(status = 200): Response {
 }
 
 export function errorResponse(err: ApiError): Response {
-  return json({ error: { code: err.code, message: err.message } }, err.status);
+  const res = json({ error: { code: err.code, message: err.message } }, err.status);
+  if (err.headers) for (const [k, v] of Object.entries(err.headers)) res.headers.set(k, v);
+  return res;
 }
 
 export const MB = 1024 * 1024;
@@ -101,8 +105,13 @@ export async function readLimited(
   return out;
 }
 
+/** ISO 8601 UTC without milliseconds, for example 2026-12-01T10:00:00Z: the format stored everywhere. */
+export function isoTime(d: Date): string {
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 export function nowIso(): string {
-  return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  return isoTime(new Date());
 }
 
 /** Opaque id with a readable prefix, for example run_k3j2…; 16 random bytes. */
@@ -118,14 +127,35 @@ export function base64url(bytes: Uint8Array): string {
 
 /** Cuts a string to at most maxBytes of UTF-8, keeping the start or the end. */
 export function truncateUtf8(value: string, maxBytes: number, keep: "start" | "end" = "start"): string {
+  if (maxBytes <= 0) return "";
   const bytes = new TextEncoder().encode(value);
   if (bytes.byteLength <= maxBytes) return value;
   const marker = keep === "start" ? "\n[truncated]" : "[truncated]\n";
+  if (maxBytes <= marker.length) {
+    const part = keep === "start" ? bytes.subarray(0, maxBytes) : bytes.subarray(bytes.byteLength - maxBytes);
+    return new TextDecoder().decode(part).replace(keep === "start" ? /\uFFFD$/ : /^\uFFFD/, "");
+  }
   const room = maxBytes - marker.length;
   const part = keep === "start" ? bytes.subarray(0, room) : bytes.subarray(bytes.byteLength - room);
   // fatal: false drops a split multi-byte character at the cut as U+FFFD; strip it.
   const text = new TextDecoder().decode(part).replace(keep === "start" ? /\uFFFD$/ : /^\uFFFD/, "");
   return keep === "start" ? text + marker : marker + text;
+}
+
+/**
+ * Keeps the last maxBytes of UTF-8 from a string, dropping a split leading multi-byte character so
+ * the result stays valid UTF-8. Unlike truncateUtf8 it adds no marker: used for the rolling live
+ * log, where SQLite's character-based substr would otherwise let multi-byte output exceed the cap.
+ */
+export function tailUtf8(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  const bytes = new TextEncoder().encode(value);
+  if (bytes.byteLength <= maxBytes) return value;
+  const part = bytes.subarray(bytes.byteLength - maxBytes);
+  // Skip any continuation bytes (10xxxxxx) at the cut so we start on a whole character.
+  let start = 0;
+  while (start < part.byteLength && (part[start]! & 0xc0) === 0x80) start++;
+  return new TextDecoder().decode(part.subarray(start));
 }
 
 /** Removes ANSI escape sequences (colours, cursor moves) so logs are plain text. */

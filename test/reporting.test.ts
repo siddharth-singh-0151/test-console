@@ -35,6 +35,18 @@ describe("register", () => {
     const notJson = await api("/v1/agents/register", { method: "POST", body: "{}" });
     expect(notJson.status).toBe(400);
   });
+
+  it("rate limits registration per IP and returns 429 with Retry-After", async () => {
+    const attempt = async () => {
+      const registrationToken = await seedRegistrationToken();
+      return postJson("/v1/agents/register", { registrationToken, name: "a", os: "linux", pool: "default" });
+    };
+    for (let i = 0; i < 10; i++) expect((await attempt()).status).toBe(201); // the limit is 10 per window
+    const refused = await attempt();
+    expect(refused.status).toBe(429);
+    expect((await errorOf(refused)).code).toBe("rate_limited");
+    expect(Number(refused.headers.get("Retry-After"))).toBeGreaterThan(0);
+  });
 });
 
 describe("agent auth", () => {
@@ -82,6 +94,24 @@ describe("poll", () => {
     await agentGet("/v1/agents/runs/next", a.agentToken);
     await agentGet("/v1/agents/runs/next", a.agentToken);
     expect(await runRow(run)).toMatchObject({ status: "error", status_reason: "agent asked for new work before reporting this run" });
+  });
+
+  it("a repeated poll with the same pollToken replays the assignment instead of ending it", async () => {
+    const app = await seedApp();
+    const a = await registerAgent("pool-retry");
+    const run = await queueRun(app, { pool: "pool-retry" });
+    const first = await agentGet("/v1/agents/runs/next?pollToken=poll-abc123", a.agentToken);
+    expect(first.status).toBe(200);
+    expect(((await first.json()) as { runId: string }).runId).toBe(run);
+    // The response was lost: the agent retries with the same token, gets the same run back, and
+    // the run it still holds is not errored.
+    const retry = await agentGet("/v1/agents/runs/next?pollToken=poll-abc123", a.agentToken);
+    expect(retry.status).toBe(200);
+    expect(((await retry.json()) as { runId: string }).runId).toBe(run);
+    expect(await runRow(run)).toMatchObject({ status: "running" });
+    // A fresh poll with no token still gives up the held run, as before.
+    expect((await agentGet("/v1/agents/runs/next", a.agentToken)).status).toBe(204);
+    expect(await runRow(run)).toMatchObject({ status: "error" });
   });
 });
 
@@ -264,6 +294,34 @@ describe("builds", () => {
     expect(untested.status).toBe(201);
     const b43 = (await (await consoleCall(`/v1/builds/build_43?applicationId=${app}`)).json()) as { components: { state: string }[] };
     expect(b43.components[0]!.state).toBe("untested");
+  });
+
+  it("chunks >100 components into D1 batches", async () => {
+    const app = await seedApp();
+    const token = await seedBuildToken(app);
+    const components = Array.from({ length: 150 }, (_, i) => ({
+      name: `comp-${String(i).padStart(3, "0")}`,
+      changed: i % 2 === 0,
+      tests: [{ name: "t", status: "passed" }],
+    }));
+    const res = await postJson("/v1/builds", { buildId: "build_150", commit: "abc150", components }, token);
+    expect(res.status).toBe(201);
+    const got = (await (await consoleCall(`/v1/builds/build_150?applicationId=${app}`)).json()) as { components: unknown[] };
+    expect(got.components).toHaveLength(150);
+  });
+
+  it("stores an optional branch, returns it, lists it, and keeps it on re-report", async () => {
+    const app = await seedApp();
+    const token = await seedBuildToken(app);
+    expect((await postJson("/v1/builds", { buildId: "build_b", commit: "c1", branch: "release/9.4", components: [] }, token)).status).toBe(201);
+    const got = (await (await consoleCall(`/v1/builds/build_b?applicationId=${app}`)).json()) as { branch: string };
+    expect(got.branch).toBe("release/9.4");
+    const list = (await (await consoleCall(`/console/applications/${app}/builds`)).json()) as { builds: { buildId: string; branch: string | null }[] };
+    expect(list.builds.find((b) => b.buildId === "build_b")!.branch).toBe("release/9.4");
+    // Re-reporting the same build without a branch keeps the one already stored.
+    expect((await postJson("/v1/builds", { buildId: "build_b", commit: "c1", components: [] }, token)).status).toBe(200);
+    const after = (await (await consoleCall(`/v1/builds/build_b?applicationId=${app}`)).json()) as { branch: string };
+    expect(after.branch).toBe("release/9.4");
   });
 });
 

@@ -1,5 +1,5 @@
 import { hashToken, newToken } from "../../../lib/auth";
-import { json, newId, nowIso, readJson } from "../../../lib/http";
+import { isoTime, json, newId, nowIso, readJson } from "../../../lib/http";
 import { object, str } from "../../../lib/validate";
 import { route } from "../route";
 
@@ -13,7 +13,7 @@ export default route({
     const note = b.note === undefined ? "" : str(b, "note", { min: 0, max: 200 });
     const token = newToken("registration");
     const id = newId("reg");
-    const expiresAt = new Date(Date.now() + LIFETIME_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const expiresAt = isoTime(new Date(Date.now() + LIFETIME_MS));
     await env.DB.prepare(
       "INSERT INTO tc_registration_tokens (id, token_hash, note, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
     ).bind(id, await hashToken(token), note, user.email, nowIso(), expiresAt).run();

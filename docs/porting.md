@@ -56,8 +56,12 @@ from anything below.
 
 ## 5. Release
 
-1. `wrangler d1 migrations apply <database> --remote`
-2. Deploy the Worker.
-3. Publish `docs/reporting-api.md` and send it to AT-08b's lead for review (acceptance criterion 1).
-4. Create a registration token on the Agents page for AT-08b, or run `scripts/stub-agent.mjs` as the
+1. **Create the D1 database and set its id.** `wrangler d1 create <database>` prints a
+   `database_id`; put it in the Worker config, replacing the standalone placeholder
+   `00000000-0000-0000-0000-000000000000` in `wrangler.jsonc`.
+2. **Renumber the migration.** Rename `0001_test_console.sql` to the repo's next migration number,
+   then `wrangler d1 migrations apply <database> --remote`.
+3. Deploy the Worker.
+4. Publish `docs/reporting-api.md` and send it to AT-08b's lead for review (acceptance criterion 1).
+5. Create a registration token on the Agents page for AT-08b, or run `scripts/stub-agent.mjs` as the
    stand-in agent (acceptance criterion 3).

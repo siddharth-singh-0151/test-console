@@ -1,4 +1,4 @@
-import { conflict, invalid, KB, nowIso, ok, readLimited, stripAnsi } from "../../../lib/http";
+import { conflict, invalid, KB, nowIso, ok, readLimited, stripAnsi, tailUtf8 } from "../../../lib/http";
 import { route } from "../route";
 import { agentRun } from "../services/runs";
 
@@ -21,10 +21,18 @@ export default route({
     const bytes = await readLimited(request.body, LIVE_LOG_MAX);
     const text = stripAnsi(new TextDecoder().decode(bytes));
     if (!text) return ok();
+    // Keep the newest 64 KB measured in UTF-8 bytes. SQLite's substr counts characters, so doing the
+    // trim there let multi-byte output grow past the cap; compute the tail here instead. Only the one
+    // agent assigned this run writes its log, so a guarded read-modify-write is safe.
+    const current = await env.DB.prepare(
+      "SELECT live_log FROM tc_runs WHERE id = ? AND agent_id = ? AND status = 'running' AND results_at IS NULL",
+    ).bind(run.id, agent.id).first<{ live_log: string | null }>();
+    if (!current) throw conflict(`run ${run.id} has ended`);
+    const next = tailUtf8((current.live_log ?? "") + text, LIVE_LOG_MAX);
     const res = await env.DB.prepare(
-      `UPDATE tc_runs SET live_log = substr(COALESCE(live_log, '') || ?, -${LIVE_LOG_MAX}), live_log_at = ?
+      `UPDATE tc_runs SET live_log = ?, live_log_at = ?
        WHERE id = ? AND agent_id = ? AND status = 'running' AND results_at IS NULL`,
-    ).bind(text, nowIso(), run.id, agent.id).run();
+    ).bind(next, nowIso(), run.id, agent.id).run();
     if (res.meta.changes === 0) throw conflict(`run ${run.id} has ended`);
     return ok();
   },

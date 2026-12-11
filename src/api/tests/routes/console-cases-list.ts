@@ -18,8 +18,11 @@ export default route({
     const coverage = p.get("coverage");
     const last = p.get("last");
     const q = p.get("q")?.toLowerCase();
+    // Only the columns caseSlim needs: skip the 20 KB description/steps/expected the list never shows.
     const rows = await env.DB.prepare(
-      "SELECT * FROM tc_cases WHERE application_id = ? ORDER BY feature, COALESCE(ref, ''), type, title",
+      `SELECT id, ref, title, type, feature, priority, key, script_ref, tags, baseline_key,
+         linked_at, last_status, last_run_id, last_result_at
+       FROM tc_cases WHERE application_id = ? ORDER BY feature, COALESCE(ref, ''), type, title`,
     ).bind(app.id).all<CaseRow>();
     const all = rows.results.map(caseSlim);
     const totals = { cases: all.length, automated: 0, partial: 0, manual: 0, passed: 0, failed: 0, skipped: 0, notRun: 0 };

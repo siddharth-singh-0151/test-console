@@ -4,6 +4,7 @@
  * (JAN-DEC, SUN-SAT). Day of week is 0-7 with 0 and 7 both Sunday. As in standard cron, when
  * both day-of-month and day-of-week are restricted, a day matches if either matches.
  */
+import { isoTime } from "./http";
 
 export class CronError extends Error {}
 
@@ -32,13 +33,34 @@ export function parseCron(expr: string): Cron {
     dowField.values.delete(7);
     dowField.values.add(0);
   }
-  return {
+  const cron: Cron = {
     minute: field(mi, 0, 59, null, "minute"),
     hour: field(h, 0, 23, null, "hour"),
     dom: field(dom, 1, 31, null, "day-of-month"),
     month: field(mo, 1, 12, MONTHS, "month"),
     dow: dowField,
   };
+  assertReachable(cron);
+  return cron;
+}
+
+// Longest any month gets; February reaches 29 in leap years, which recur well inside nextRun's window.
+const MAX_DAY_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Rejects day-of-month + month pairs that can never occur (e.g. "31 2" — February has no 31st).
+ * Such an expression parses cleanly but makes nextRun() return null, which stores next_run_at = NULL
+ * and leaves a schedule silently never firing. Only checked when day-of-week is unrestricted;
+ * otherwise a matching weekday can still fire the schedule.
+ */
+function assertReachable(c: Cron): void {
+  if (!c.dow.any || c.dom.any || c.month.any) return;
+  for (const m of c.month.values) {
+    for (const d of c.dom.values) {
+      if (d <= MAX_DAY_IN_MONTH[m]!) return;
+    }
+  }
+  throw new CronError("day-of-month never occurs in the given month(s)");
 }
 
 function field(text: string, min: number, max: number, names: string[] | null, label: string): Field {
@@ -55,7 +77,9 @@ function field(text: string, min: number, max: number, names: string[] | null, l
     return n;
   };
   for (const part of text.split(",")) {
-    const [range, stepText] = part.split("/") as [string, string | undefined];
+    const slash = part.split("/");
+    if (slash.length > 2) throw new CronError(`${label}: too many "/" steps in "${part}"`);
+    const [range, stepText] = slash as [string, string | undefined];
     const step = stepText === undefined ? 1 : Number(stepText);
     if (!Number.isInteger(step) || step < 1) throw new CronError(`${label}: bad step in "${part}"`);
     let lo: number, hi: number;
@@ -63,7 +87,9 @@ function field(text: string, min: number, max: number, names: string[] | null, l
       lo = min;
       hi = max;
     } else if (range.includes("-")) {
-      const [a, b] = range.split("-") as [string, string];
+      const ends = range.split("-");
+      if (ends.length > 2) throw new CronError(`${label}: too many "-" bounds in "${range}"`);
+      const [a, b] = ends as [string, string];
       lo = value(a);
       hi = value(b);
       if (lo > hi) throw new CronError(`${label}: range "${range}" runs backwards`);
@@ -117,5 +143,5 @@ export function nextRun(c: Cron, after: Date): Date | null {
 
 export function nextRunIso(expr: string, after: Date): string | null {
   const next = nextRun(parseCron(expr), after);
-  return next ? next.toISOString().replace(/\.\d{3}Z$/, "Z") : null;
+  return next ? isoTime(next) : null;
 }

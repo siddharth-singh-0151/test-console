@@ -3,7 +3,7 @@ import type { Env } from "../../../env";
 import { parseCron, CronError } from "../../../lib/cron";
 import { ApiError, invalid, notFound } from "../../../lib/http";
 import {
-  bool, httpUrl, int, normaliseTag, nullableStr, num, oneOf, optOneOf, PATTERNS, str, tagList, testPaths, type Obj,
+  bool, httpUrl, int, normaliseTag, nullableStr, num, oneOf, optOneOf, PATTERNS, str, TAG, tagList, testPaths, type Obj,
 } from "../../../lib/validate";
 
 export const CASE_TYPES = ["manual", "screenshot", "playwright", "automated"] as const;
@@ -157,6 +157,9 @@ export function caseInput(b: Obj, existing: CaseRow | null) {
     if (b.diffThreshold !== undefined) out.diff_threshold = num(b, "diffThreshold", 0, 1);
   } else if (existing?.type === "screenshot" || b.type !== undefined) {
     Object.assign(out, { screenshot_name: null, diff_threshold: null });
+    if (existing?.type === "screenshot") {
+      Object.assign(out, { baseline_key: null, baseline_width: null, baseline_height: null, baseline_by: null, baseline_at: null });
+    }
   }
   return out;
 }
@@ -177,7 +180,7 @@ export function profileInput(b: Obj, existing: ProfileRow | null) {
   out.tag = kind === "simple" && tagRaw ? normaliseTag(tagRaw) : null;
   if (kind === "simple") {
     if (!out.tag && !paths.length) throw invalid("a simple profile needs a tag, test paths, or both");
-    if (out.tag && !/^[a-z0-9][a-z0-9._:-]{0,63}$/.test(out.tag as string)) throw invalid("tag must be 1-64 characters from a-z 0-9 . _ : -");
+    if (out.tag && !TAG.test(out.tag as string)) throw invalid("tag must be 1-64 characters from a-z 0-9 . _ : -");
   }
   const command = b.command === undefined ? (existing?.command ?? null) : nullableStr(b, "command", { max: 2000 });
   if (mode === "command" && !command) throw invalid("command is required when mode is command");

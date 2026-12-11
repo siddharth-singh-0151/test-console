@@ -1,6 +1,6 @@
 /** Creating runs from a profile: agent runs (queued for an agent) and manual-check runs. */
 import type { Env } from "../../../env";
-import { invalid, newId, nowIso } from "../../../lib/http";
+import { invalid, isoTime, newId, nowIso } from "../../../lib/http";
 import { getApp, profileCases, profileGrep, profilePaths, type ProfileRow } from "./console";
 
 interface StartOpts {
@@ -21,7 +21,7 @@ interface StartOpts {
 export async function startRun(env: Env, p: ProfileRow, o: StartOpts): Promise<string> {
   const app = await getApp(env, p.application_id);
   const id = newId("run");
-  const now = o.now ? o.now.toISOString().replace(/\.\d{3}Z$/, "Z") : nowIso();
+  const now = o.now ? isoTime(o.now) : nowIso();
   if (o.kind === "agent") {
     if (!app.repo_url) throw invalid("the application has no repository URL for agents to clone");
     await env.DB.prepare(

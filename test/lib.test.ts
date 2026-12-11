@@ -22,14 +22,19 @@ describe("cron", () => {
     expect(nextRunIso(expr, at(after))).toBe(expected);
   });
 
-  it.each(["* * * *", "60 * * * *", "* 24 * * *", "*/0 * * * *", "5-1 * * * *", "* * * FOO *"])(
-    "rejects %s",
-    (expr) => expect(() => parseCron(expr)).toThrow(),
-  );
-
-  it("returns null when the date never occurs", () => {
-    expect(nextRunIso("0 0 31 2 *", at("2026-01-01T00:00:00Z"))).toBeNull();
-  });
+  it.each([
+    "* * * *",
+    "60 * * * *",
+    "* 24 * * *",
+    "*/0 * * * *",
+    "5-1 * * * *",
+    "* * * FOO *",
+    "*/5/2 * * * *", // extra "/" step segment
+    "1-5-10 * * * *", // extra "-" range bound
+    "0 0 31 2 *", // impossible: February has no 31st
+    "0 0 30 2 *", // impossible: February has no 30th
+    "0 0 31 4 *", // impossible: April has no 31st
+  ])("rejects %s", (expr) => expect(() => parseCron(expr)).toThrow());
 });
 
 describe("png", () => {
@@ -88,6 +93,16 @@ describe("truncateUtf8", () => {
     expect(new TextEncoder().encode(out).length).toBeLessThanOrEqual(51);
     expect(out.startsWith("[truncated]\n")).toBe(true);
     expect(out).not.toContain("\uFFFD");
+  });
+
+  it("handles maxBytes smaller than or equal to the truncation marker", () => {
+    expect(truncateUtf8("hello", 0)).toBe("");
+    const smallStart = truncateUtf8("é".repeat(10), 5, "start");
+    expect(new TextEncoder().encode(smallStart).length).toBeLessThanOrEqual(5);
+    expect(smallStart).not.toContain("\uFFFD");
+    const smallEnd = truncateUtf8("é".repeat(10), 5, "end");
+    expect(new TextEncoder().encode(smallEnd).length).toBeLessThanOrEqual(5);
+    expect(smallEnd).not.toContain("\uFFFD");
   });
 });
 

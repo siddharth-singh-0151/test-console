@@ -4,7 +4,7 @@
  * - Manual checks: CSV with a header row; columns title (or name), steps, tags.
  */
 import { invalid } from "../../../lib/http";
-import { normaliseTag } from "../../../lib/validate";
+import { normaliseTag, TAG } from "../../../lib/validate";
 
 export interface ImportedCase {
   key: string | null;
@@ -17,7 +17,6 @@ export interface ImportedCase {
 interface PwSpec { title?: unknown; file?: unknown; line?: unknown; tags?: unknown }
 interface PwSuite { title?: unknown; file?: unknown; specs?: unknown; suites?: unknown }
 
-const TAG = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 function cleanTags(raw: string[]): string[] {
   return [...new Set(raw.map(normaliseTag).filter((t) => TAG.test(t)))];
 }
@@ -39,6 +38,8 @@ export function parsePlaywrightList(report: unknown, max = 5000): ImportedCase[]
       const tags = Array.isArray(spec.tags) ? spec.tags.filter((t): t is string => typeof t === "string") : [];
       // Older Playwright versions only put tags in the title.
       for (const m of spec.title.matchAll(/(^|\s)@([\w.:-]+)/g)) tags.push(m[2]!);
+      // The console's case identity is file › title; two tests sharing it would silently overwrite.
+      if (out.has(key)) throw invalid(`duplicate test "${name}" in ${specFile}`);
       out.set(key, {
         key,
         title: name,
@@ -112,6 +113,8 @@ export function parseManualCsv(text: string, max = 5000): ImportedCase[] {
     const t = (r[title] ?? "").trim();
     if (!t) throw invalid(`row ${i + 2}: title is empty`);
     if (t.length > 300) throw invalid(`row ${i + 2}: title is over 300 characters`);
+    // Manual checks match by title; two rows with the same title would silently overwrite each other.
+    if (seen.has(t)) throw invalid(`row ${i + 2}: duplicate title "${t}"`);
     const s = steps >= 0 ? (r[steps] ?? "").trim() : "";
     if (s.length > 20_000) throw invalid(`row ${i + 2}: steps are over 20,000 characters`);
     seen.set(t, {

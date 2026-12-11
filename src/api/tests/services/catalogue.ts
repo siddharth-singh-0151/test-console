@@ -11,7 +11,7 @@
 import { parse } from "yaml";
 import type { Env } from "../../../env";
 import { invalid, newId, nowIso } from "../../../lib/http";
-import { normaliseTag, PATTERNS } from "../../../lib/validate";
+import { normaliseTag, PATTERNS, TAG } from "../../../lib/validate";
 import type { CaseRow, CaseType } from "./console";
 
 export const LAYERS = ["e2e", "api", "component", "visual", "a11y", "manual"] as const;
@@ -29,7 +29,6 @@ export interface CatalogueCase {
   tags: string[];
 }
 
-const TAG = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -138,8 +137,11 @@ export function parseCatalogue(source: string, maxCases = 5000): { feature: stri
  * Cases of this feature that the file no longer lists are counted, not deleted.
  */
 export async function upsertCatalogue(env: Env, applicationId: string, file: { feature: string; cases: CatalogueCase[] }) {
-  const existing = await env.DB.prepare("SELECT * FROM tc_cases WHERE application_id = ? AND ref IS NOT NULL")
-    .bind(applicationId).all<CaseRow>();
+  // Only the columns the change-detection and missing-count need, not the coverage/baseline columns.
+  const existing = await env.DB.prepare(
+    `SELECT id, type, ref, key, title, feature, priority, description, steps, expected, tags, source
+     FROM tc_cases WHERE application_id = ? AND ref IS NOT NULL`,
+  ).bind(applicationId).all<CaseRow>();
   const byRef = new Map(existing.results.map((c) => [c.ref!, c]));
   const now = nowIso();
   let created = 0, updated = 0, unchanged = 0;

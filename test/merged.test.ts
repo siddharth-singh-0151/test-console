@@ -235,6 +235,19 @@ describe("evidence: checks, retries and live output", () => {
     await consoleCall(`/console/runs/${run.id}/cancel`, "POST");
     expect((await body(await consoleCall(`/console/runs/${run.id}`))).run).toMatchObject({ status: "error", liveLog: "npm ERR! missing script\n", hasLog: false });
   });
+
+  it("caps the live log at 64 KB of UTF-8 bytes, not characters", async () => {
+    const { agent, run } = await appWithRun("pool-live-utf8");
+    const post = (text: string) =>
+      api(`/v1/runs/${run.id}/log`, { method: "POST", headers: { Authorization: `Bearer ${agent.agentToken}`, "Content-Type": "text/plain" }, body: text });
+    // Each "✓" is 3 UTF-8 bytes; a post stays under the 64 KB body limit but three overflow the
+    // stored window. A character-based cap would keep ~64 Ki characters (~192 KB).
+    for (let i = 0; i < 3; i++) expect((await post("✓".repeat(20_000) + "\n")).status).toBe(200);
+    const live = (await body(await consoleCall(`/console/runs/${run.id}`))).run.liveLog as string;
+    expect(new TextEncoder().encode(live).length).toBeLessThanOrEqual(64 * 1024);
+    expect(live.length).toBeLessThan(64 * 1024); // fewer characters than bytes proves a byte cap
+    expect(live.endsWith("✓\n")).toBe(true);
+  });
 });
 
 describe("screenshots that arrive after the results", () => {

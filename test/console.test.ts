@@ -45,6 +45,12 @@ describe("console access", () => {
     expect(img.status).toBe(200);
     expect(await body(await consoleCall("/console/me"))).toEqual({ email: "tester@net-mon.net" });
   });
+
+  it("returns 400, not 500, for a malformed percent-encoded path parameter", async () => {
+    const res = await api("/console/runs/%c3%28"); // %c3%28 is not valid UTF-8
+    expect(res.status).toBe(400);
+    expect((await body(res)).error.message).toBe("malformed URL parameter");
+  });
 });
 
 describe("applications and cases", () => {
@@ -93,6 +99,12 @@ describe("imports", () => {
     const again = await body(await consoleCall(`/console/cases/${home.id}`));
     expect(again).toMatchObject({ type: "screenshot", tags: ["visual", "component:home"] });
     expect((await consoleCall(url, "POST", { nope: true })).status).toBe(400);
+    // Two specs with the same file › title would collide on one case: reject rather than lose one.
+    const dup = { suites: [{ title: "d.spec.ts", file: "d.spec.ts", specs: [
+      { title: "same", file: "d.spec.ts", line: 1, tests: [] },
+      { title: "same", file: "d.spec.ts", line: 2, tests: [] },
+    ] }] };
+    expect((await consoleCall(url, "POST", dup)).status).toBe(400);
   });
 
   it("imports manual checks from CSV with quotes, commas, newlines and a BOM", async () => {
@@ -111,6 +123,20 @@ describe("imports", () => {
     expect(await body(await send('title,steps\n"Check ""help"" page",Open /help then search\n'))).toEqual({ created: 0, updated: 1, unchanged: 0 });
     expect((await send("steps\nonly steps\n")).status).toBe(400);
     expect((await send('title\n"unclosed\n')).status).toBe(400);
+    expect((await send("title,steps\nDup,one\nDup,two\n")).status).toBe(400); // duplicate title in one import
+  });
+
+  it("caps merged tags at 50 when a re-import adds more", async () => {
+    const app = await newApp();
+    const tags = Array.from({ length: 49 }, (_, i) => `tag${i}`);
+    await created(`/console/applications/${app.id}/cases`, { type: "manual", title: "Capped", steps: "x", tags });
+    const res = await api(`/console/applications/${app.id}/import/csv`, {
+      method: "POST", headers: { "X-Tests-Console": "1", "Content-Type": "text/csv" }, body: "title,steps,tags\nCapped,x,n1 n2 n3\n",
+    });
+    expect(res.status).toBe(200);
+    const listed = (await body(await consoleCall(`/console/applications/${app.id}/cases?type=manual`))).cases as J[];
+    const c = await body(await consoleCall(`/console/cases/${listed[0]!.id}`));
+    expect((c.tags as string[]).length).toBe(50); // 49 + 3 merged, trimmed back to 50
   });
 });
 
@@ -260,6 +286,25 @@ describe("screenshot baselines", () => {
     expect(diff.status).toBe(200);
     expect(diff.headers.get("Content-Type")).toBe("image/png");
   });
+
+  it("uploads a baseline directly and clears it again", async () => {
+    const app = await newApp();
+    const c = await created(`/console/applications/${app.id}/cases`, { type: "screenshot", title: "Logo", key: "logo.spec.ts › logo", diffThreshold: 0.05 });
+    const plain = await created(`/console/applications/${app.id}/cases`, { type: "playwright", title: "Plain", key: "p.spec.ts › p" });
+    const png = await encodePng(solid(12, 9, [10, 20, 30]));
+    const upload = (caseId: string, bytes: Uint8Array) =>
+      api(`/console/cases/${caseId}/baseline`, { method: "POST", headers: { "X-Tests-Console": "1", "Content-Type": "image/png" }, body: bytes });
+    expect((await upload(plain.id, png)).status).toBe(409); // only screenshot cases
+    expect((await upload(c.id, new TextEncoder().encode("not a png"))).status).toBe(409); // must be a real PNG
+    const set = await upload(c.id, png);
+    expect(set.status).toBe(200);
+    expect((await body(set)).baseline).toMatchObject({ width: 12, height: 9, approvedBy: "tester@net-mon.net" });
+    expect((await consoleCall(`/console/cases/${c.id}/baseline`)).status).toBe(200);
+    const cleared = await consoleCall(`/console/cases/${c.id}/baseline`, "DELETE");
+    expect(cleared.status).toBe(200);
+    expect((await body(cleared)).baseline).toBeNull();
+    expect((await consoleCall(`/console/cases/${c.id}/baseline`)).status).toBe(404);
+  });
 });
 
 describe("serving files safely", () => {
@@ -289,6 +334,29 @@ describe("serving files safely", () => {
     expect(clip.kind).toBe("video");
     expect((await consoleCall(`/console/files/${clip.id}`)).headers.get("Content-Disposition")).toBe('inline; filename="clip.webm"');
   });
+
+  it("deletes a manual-run attachment while open and refuses once finished", async () => {
+    const app = await newApp();
+    await created(`/console/applications/${app.id}/cases`, { type: "manual", title: "Logo is sharp", steps: "Open the page" });
+    const profile = await created(`/console/applications/${app.id}/profiles`, { name: "All", kind: "comprehensive" });
+    const run = await created(`/console/profiles/${profile.id}/runs`, { kind: "manual" });
+    const resultId = (await body(await consoleCall(`/console/runs/${run.id}`))).results[0].id;
+    const png = await encodePng(solid(4, 4, [0, 0, 0]));
+    const attach = (name: string) =>
+      api(`/console/results/${resultId}/files?name=${name}`, { method: "POST", headers: { "X-Tests-Console": "1", "Content-Type": "image/png" }, body: png });
+    const a = await attach("shot.png");
+    expect(a.status).toBe(201);
+    const fileId = ((await a.json()) as J).id;
+    expect((await attach("keep.png")).status).toBe(201);
+    expect((await env.BUCKET.list({ prefix: `tests/runs/${run.id}/manual/` })).objects.length).toBe(2);
+    expect((await consoleCall(`/console/files/${fileId}`, "DELETE")).status).toBe(200);
+    expect((await env.BUCKET.list({ prefix: `tests/runs/${run.id}/manual/` })).objects.length).toBe(1);
+    const files2 = (await body(await consoleCall(`/console/runs/${run.id}`))).files as J[];
+    expect(files2.find((f) => f.id === fileId)).toBeUndefined();
+    // Once the run is finished, its attachments can no longer be deleted.
+    await consoleCall(`/console/runs/${run.id}/finish`, "POST");
+    expect((await consoleCall(`/console/files/${files2[0]!.id}`, "DELETE")).status).toBe(409);
+  });
 });
 
 describe("schedules and the cron sweep", () => {
@@ -309,6 +377,31 @@ describe("schedules and the cron sweep", () => {
     expect(s).toMatchObject({ nextRunAt: "2026-12-01T02:15:00Z", lastRunAt: "2026-12-01T02:00:30Z" });
     const off = await body(await consoleCall(`/console/schedules/${sch.id}`, "PATCH", { enabled: false }));
     expect(off.nextRunAt).toBeNull();
+  });
+
+  it("purges used or long-expired registration tokens on the cron tick", async () => {
+    const ins = (id: string, expiresAt: string, usedAt: string | null = null) =>
+      env.DB.prepare("INSERT INTO tc_registration_tokens (id, token_hash, created_by, created_at, expires_at, used_at) VALUES (?, ?, 'tester', ?, ?, ?)")
+        .bind(id, `h_${id}`, "2026-12-01T00:00:00Z", expiresAt, usedAt).run();
+    await ins("reg_expired", "2020-01-01T00:00:00Z"); // expired long ago
+    await ins("reg_usedold", "2099-01-01T00:00:00Z", "2020-01-01T00:00:00Z"); // used long ago, not yet expired
+    await ins("reg_fresh", new Date(Date.now() + 3600_000).toISOString()); // valid, unused
+    const { purged } = await runScheduled(env, new Date());
+    expect(purged).toBeGreaterThanOrEqual(2);
+    const ids = (await env.DB.prepare("SELECT id FROM tc_registration_tokens").all<{ id: string }>()).results.map((r) => r.id);
+    expect(ids).toContain("reg_fresh");
+    expect(ids).not.toContain("reg_expired");
+    expect(ids).not.toContain("reg_usedold");
+  });
+
+  it("edits a schedule's cron, pool and ref and recomputes the next run", async () => {
+    const app = await newApp();
+    const profile = await created(`/console/applications/${app.id}/profiles`, { name: "Nightly", kind: "comprehensive" });
+    const sch = await created(`/console/profiles/${profile.id}/schedules`, { cron: "0 2 * * *", pool: "nightly" });
+    const edited = await body(await consoleCall(`/console/schedules/${sch.id}`, "PATCH", { cron: "30 6 * * *", pool: "daytime", ref: "release" }));
+    expect(edited).toMatchObject({ cron: "30 6 * * *", pool: "daytime", ref: "release" });
+    expect(edited.nextRunAt).not.toBe(sch.nextRunAt); // recomputed from the new cron
+    expect((await consoleCall(`/console/schedules/${sch.id}`, "PATCH", { cron: "bad cron" })).status).toBe(400);
   });
 
   it("records a schedule that cannot start as an error run", async () => {
@@ -374,9 +467,30 @@ describe("deleting an application", () => {
     const run = await created(`/console/profiles/${profile.id}/runs`, { kind: "agent", pool: "pool-del" });
     await agentGet("/v1/agents/runs/next", agent.agentToken);
     await uploadFile(run.id, agent.agentToken, { name: "a.txt" }, new TextEncoder().encode("x"), "text/plain");
+    const shot = await created(`/console/applications/${app.id}/cases`, { type: "screenshot", title: "Shot", key: "shot.spec.ts › shot" });
+    await env.BUCKET.put(`tests/baselines/${shot.id}/baseline.png`, new Uint8Array([1, 2, 3]));
     expect((await env.BUCKET.list({ prefix: `tests/runs/${run.id}/` })).objects.length).toBe(1);
+    expect((await env.BUCKET.list({ prefix: `tests/baselines/${shot.id}/` })).objects.length).toBe(1);
     expect((await consoleCall(`/console/applications/${app.id}`, "DELETE")).status).toBe(200);
     expect(await runRow(run.id)).toBeNull();
     expect((await env.BUCKET.list({ prefix: `tests/runs/${run.id}/` })).objects.length).toBe(0);
+    expect((await env.BUCKET.list({ prefix: `tests/baselines/${shot.id}/` })).objects.length).toBe(0);
+  });
+
+  it("deletes a single run with its results, logs and files", async () => {
+    const app = await newApp();
+    const profile = await created(`/console/applications/${app.id}/profiles`, { name: "All", kind: "comprehensive" });
+    const agent = await registerAgent("pool-del-run");
+    const run = await created(`/console/profiles/${profile.id}/runs`, { kind: "agent", pool: "pool-del-run" });
+    await agentGet("/v1/agents/runs/next", agent.agentToken);
+    await uploadFile(run.id, agent.agentToken, { name: "a.txt" }, new TextEncoder().encode("x"), "text/plain");
+    await postJson(`/v1/runs/${run.id}/results`, results([{ name: "t", file: "t.spec.ts", status: "passed", durationMs: 1 }], { log: "log" }), agent.agentToken);
+    expect((await env.BUCKET.list({ prefix: `tests/runs/${run.id}/` })).objects.length).toBeGreaterThan(0);
+    expect((await consoleCall(`/console/runs/${run.id}`, "DELETE")).status).toBe(200);
+    expect(await runRow(run.id)).toBeNull();
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tc_results WHERE run_id = ?").bind(run.id).first<{ n: number }>())!.n).toBe(0);
+    expect((await env.BUCKET.list({ prefix: `tests/runs/${run.id}/` })).objects.length).toBe(0);
+    expect((await consoleCall(`/console/runs/${run.id}`)).status).toBe(404);
+    expect((await consoleCall("/console/runs/run_nope", "DELETE")).status).toBe(404);
   });
 });

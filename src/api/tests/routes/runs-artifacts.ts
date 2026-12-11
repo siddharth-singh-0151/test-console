@@ -1,5 +1,5 @@
 import { hashToken } from "../../../lib/auth";
-import { ApiError, conflict, json, MB, newId, nowIso, readLimited, tooLarge } from "../../../lib/http";
+import { ApiError, conflict, isoTime, json, MB, newId, nowIso, readLimited, tooLarge } from "../../../lib/http";
 import { PATTERNS } from "../../../lib/validate";
 import { route } from "../route";
 import { COMPARE_MAX_BYTES, compareScreenshot, type Comparison, type ScreenshotCase } from "../services/compare";
@@ -55,13 +55,13 @@ export default route({
     const open = run.status === "running" && !run.results_at;
     const late = Boolean(run.results_at) && run.status !== "error" && Date.now() - Date.parse(run.results_at!) <= LATE_FILES_MS;
     if (!open && !late) throw conflict(`run ${run.id} has ended`);
-    const lateCutoff = new Date(Date.now() - LATE_FILES_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const lateCutoff = isoTime(new Date(Date.now() - LATE_FILES_MS));
 
     const existing = await env.DB.prepare(
-      "SELECT id FROM tc_artifacts WHERE run_id = ? AND test_file = ? AND test_name = ? AND test_project = ? AND name = ?",
+      "SELECT id, r2_key, diff_key FROM tc_artifacts WHERE run_id = ? AND test_file = ? AND test_name = ? AND test_project = ? AND name = ?",
     )
       .bind(run.id, file, test, project, name)
-      .first<{ id: string }>();
+      .first<{ id: string; r2_key: string; diff_key: string | null }>();
     if (!existing) {
       const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM tc_artifacts WHERE run_id = ?")
         .bind(run.id)
@@ -83,38 +83,63 @@ export default route({
 
     const id = existing?.id ?? newId("art");
     const slot = (await hashToken(`${file}\n${test}\n${project}\n${name}`)).slice(0, 24);
-    const r2Key = `tests/runs/${run.id}/files/${slot}/${name}`;
+    const uploadId = newId("up");
+    const r2Key = `tests/runs/${run.id}/files/${slot}/${uploadId}/${name}`;
     const contentType = safeContentType(request.headers.get("Content-Type"));
+    const uploadedKeys: string[] = [];
+    let actualSize = size;
+    let writeChanges = 0;
     let comparison: Comparison | null = null;
-    if (shotCase && size <= COMPARE_MAX_BYTES) {
-      const bytes = await readLimited(request.body, COMPARE_MAX_BYTES);
-      await env.BUCKET.put(r2Key, bytes, { httpMetadata: { contentType } });
-      comparison = await compareScreenshot(env, shotCase, bytes, `tests/runs/${run.id}/files/${slot}/diff.png`);
-    } else {
-      if (!request.body) throw new ApiError("invalid_request", "body is empty");
-      await env.BUCKET.put(r2Key, request.body, { httpMetadata: { contentType } });
-      if (shotCase) comparison = { compare_status: "too_large", diff_ratio: null, diff_key: null, width: null, height: null };
-    }
+    try {
+      if (shotCase && size <= COMPARE_MAX_BYTES) {
+        const bytes = await readLimited(request.body, COMPARE_MAX_BYTES);
+        await env.BUCKET.put(r2Key, bytes, { httpMetadata: { contentType } });
+        uploadedKeys.push(r2Key);
+        actualSize = bytes.byteLength;
+        comparison = await compareScreenshot(env, shotCase, bytes, `tests/runs/${run.id}/files/${slot}/${uploadId}/diff.png`);
+        if (comparison.diff_key) uploadedKeys.push(comparison.diff_key);
+      } else {
+        if (!request.body) throw new ApiError("invalid_request", "body is empty");
+        // Store exactly what arrived and record its real byte count rather than trusting
+        // Content-Length; readLimited refuses anything over the 50 MB cap.
+        const bytes = await readLimited(request.body, MAX_FILE);
+        await env.BUCKET.put(r2Key, bytes, { httpMetadata: { contentType } });
+        uploadedKeys.push(r2Key);
+        actualSize = bytes.byteLength;
+        if (shotCase) comparison = { compare_status: "too_large", diff_ratio: null, diff_key: null, width: null, height: null };
+      }
 
-    const c = comparison;
-    const write = await env.DB.prepare(
-      `INSERT INTO tc_artifacts (id, run_id, name, test_name, test_file, test_project, content_type, size, r2_key,
-         case_id, compare_status, diff_ratio, diff_key, width, height, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE EXISTS (SELECT 1 FROM tc_runs WHERE id = ? AND ((status = 'running' AND results_at IS NULL)
-                       OR (results_at IS NOT NULL AND status != 'error' AND results_at >= ?)))
-       ON CONFLICT (run_id, test_file, test_name, test_project, name) DO UPDATE SET
-         content_type = excluded.content_type, size = excluded.size, r2_key = excluded.r2_key,
-         case_id = excluded.case_id, compare_status = excluded.compare_status, diff_ratio = excluded.diff_ratio,
-         diff_key = excluded.diff_key, width = excluded.width, height = excluded.height, created_at = excluded.created_at`,
-    )
-      .bind(
-        id, run.id, name, test, file, project, contentType, size, r2Key,
-        shotCase?.id ?? null, c?.compare_status ?? null, c?.diff_ratio ?? null, c?.diff_key ?? null,
-        c?.width ?? null, c?.height ?? null, nowIso(), run.id, lateCutoff,
+      const c = comparison;
+      const write = await env.DB.prepare(
+        `INSERT INTO tc_artifacts (id, run_id, name, test_name, test_file, test_project, content_type, size, r2_key,
+           case_id, compare_status, diff_ratio, diff_key, width, height, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM tc_runs WHERE id = ? AND ((status = 'running' AND results_at IS NULL)
+                         OR (results_at IS NOT NULL AND status != 'error' AND results_at >= ?)))
+         ON CONFLICT (run_id, test_file, test_name, test_project, name) DO UPDATE SET
+           content_type = excluded.content_type, size = excluded.size, r2_key = excluded.r2_key,
+           case_id = excluded.case_id, compare_status = excluded.compare_status, diff_ratio = excluded.diff_ratio,
+           diff_key = excluded.diff_key, width = excluded.width, height = excluded.height, created_at = excluded.created_at`,
       )
-      .run();
-    if (write.meta.changes === 0) throw conflict(`run ${run.id} has ended`);
+        .bind(
+          id, run.id, name, test, file, project, contentType, actualSize, r2Key,
+          shotCase?.id ?? null, c?.compare_status ?? null, c?.diff_ratio ?? null, c?.diff_key ?? null,
+          c?.width ?? null, c?.height ?? null, nowIso(), run.id, lateCutoff,
+        )
+        .run();
+      writeChanges = write.meta.changes;
+    } catch (err) {
+      if (uploadedKeys.length) await env.BUCKET.delete(uploadedKeys);
+      throw err;
+    }
+    if (writeChanges === 0) {
+      await env.BUCKET.delete(uploadedKeys);
+      throw conflict(`run ${run.id} has ended`);
+    }
+    if (existing) {
+      const stale = [existing.r2_key, existing.diff_key].filter((k): k is string => typeof k === "string" && !uploadedKeys.includes(k));
+      if (stale.length) await env.BUCKET.delete(stale);
+    }
     // A screenshot that arrives after the results changes that case's result: check it again.
     if (late && shotCase) await recheckScreenshot(env, run.id, shotCase.id);
     return json({ ok: true }, 201);

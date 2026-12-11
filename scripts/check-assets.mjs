@@ -20,13 +20,34 @@ const problems = [];
 
 for (const f of files.filter((f) => /\.(html|js|css)$/.test(f))) {
   const text = readFileSync(f, "utf8");
-  const refs = [...text.matchAll(/(?:src|href)="([^"#:]+)"|from "(\.\/[^"]+)"|url\((?!data:)([^)]+)\)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+  const rel = relative(pub, f);
+
+  // Everything the page pulls in: src/href attributes (either quote), ES and dynamic imports, and
+  // CSS url(). Keeping this broad is the point: an external origin here breaks air-gapped or
+  // strict-CSP deployments, and a typo'd local path 404s.
+  const refs = [
+    ...text.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi),
+    ...text.matchAll(/\bfrom\s*["']([^"']+)["']/g),
+    ...text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g),
+    ...text.matchAll(/\burl\(\s*["']?([^)"']+)["']?\s*\)/gi),
+  ].map((m) => m[1].trim());
   for (const ref of refs) {
-    if (ref.startsWith("/") || ref.startsWith("..")) continue; // outside the app (sign-in page, docs)
-    const target = resolve(dirname(f), ref.split("?")[0]);
-    if (!existsSync(target)) problems.push(`${relative(pub, f)} references missing ${ref}`);
+    if (ref === "" || ref.startsWith("#") || ref.startsWith("data:") || ref.startsWith("mailto:")) continue;
+    if (/^(?:https?:)?\/\//i.test(ref)) {
+      problems.push(`${rel} loads ${ref} from an external origin`);
+      continue;
+    }
+    const clean = ref.split(/[?#]/)[0];
+    const target = clean.startsWith("/") ? join(pub, clean) : resolve(dirname(f), clean);
+    if (!existsSync(target)) problems.push(`${rel} references missing ${ref}`);
   }
-  if (f.endsWith(".html") && /<script(?![^>]*\bsrc=)[^>]*>\s*\S/.test(text)) problems.push(`${relative(pub, f)} has inline script`);
+
+  if (f.endsWith(".html")) {
+    // The console is CSP-friendly: no inline <script> and no inline on* handlers.
+    if (/<script(?![^>]*\bsrc=)[^>]*>\s*\S/.test(text)) problems.push(`${rel} has inline script`);
+    const handler = text.match(/<[^>]+?\s(on[a-z]+)\s*=/i);
+    if (handler) problems.push(`${rel} has inline event handler ${handler[1]}=`);
+  }
 }
 
 if (process.argv.includes("--update")) {
