@@ -2,7 +2,7 @@ import { json } from "../../../lib/http";
 import { route } from "../route";
 import { DEFAULT_THRESHOLD } from "../services/console";
 import { fileOut, getRun, runOut, type ArtifactRow } from "../services/run-view";
-import { loadBuild } from "../services/builds";
+import { linkBuildTestResults, loadBuild } from "../services/builds";
 
 /** Run detail: results with their case, files with comparisons, and the build if any. */
 export default route({
@@ -21,6 +21,8 @@ export default route({
     const fileList = files.results.map((f) => ({ ...fileOut(f, f.case_id ? (f.diff_threshold ?? DEFAULT_THRESHOLD) : null), resultId: f.result_id }));
     const counts: Record<string, number> = {};
     for (const r of results.results) counts[String(r.status)] = (counts[String(r.status)] ?? 0) + 1;
+    const build = run.build_id ? await loadBuild(env, String(run.application_id), String(run.build_id)) : null;
+    if (build) await linkBuildTestResults(env, String(run.application_id), build);
     return json({
       run: runOut(run, counts),
       results: results.results.map((r) => ({
@@ -36,7 +38,7 @@ export default route({
           (f.file ?? "") === (r.file || "") && (!f.project || f.project === (r.project || "")))).map((f) => f.id),
       })),
       files: fileList,
-      build: run.build_id ? await loadBuild(env, String(run.application_id), String(run.build_id)) : null,
+      build,
     });
   },
 });

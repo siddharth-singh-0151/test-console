@@ -292,8 +292,24 @@ function checklist({ run, results, files }) {
 }
 
 function buildCard(build, app) {
+  // The test count expands to that component's tests, each with its status. Build reports carry only
+  // name and status per test (the AT-08b /v1/builds contract); a test's log and attached files live
+  // on the agent run's results, not on the build summary.
+  // Each test shows its status; when an agent run executed it (matched by build id + test name),
+  // it also links to that run and shows its log and files. Tests with no agent run show status only.
+  const testItem = (t) => h("li", {},
+    badge(t.status), " ", t.name,
+    t.result ? h("div", { class: "build-test-detail" },
+      h("a", { class: "small", href: `#/runs/${t.result.runId}` }, "↗ run"),
+      t.result.hasLog ? logToggle(t.result.resultId) : null,
+      fileCell(t.result.files)) : null);
+  const testCount = (c) => c.tests.length
+    ? h("details", { class: "build-tests" },
+        h("summary", {}, `${c.tests.length} ${c.tests.length === 1 ? "test" : "tests"}`),
+        h("ul", { class: "build-test-list small" }, c.tests.map(testItem)))
+    : "—";
   return [h("h2", {}, `Build ${build.buildId}`), tbl(["Component", "State", "Tests"],
-    build.components.map((c) => h("tr", {}, h("td", {}, c.name), h("td", {}, badge(c.state)), h("td", {}, c.tests.length))))];
+    build.components.map((c) => h("tr", {}, h("td", {}, c.name), h("td", {}, badge(c.state)), h("td", {}, testCount(c)))))];
 }
 
 /** Output the agent streamed while running; kept when a run ends without reporting a log. */

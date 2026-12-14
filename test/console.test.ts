@@ -247,6 +247,28 @@ describe("runs for a build", () => {
     expect(detail.run.buildId).toBe("build_7");
     expect(detail.build.components).toEqual([{ name: "auth", changed: true, state: "untested", tests: [] }]);
   });
+
+  it("links each build test to its matching agent-run result (status, log, files)", async () => {
+    const app = await newApp();
+    const profile = await created(`/console/applications/${app.id}/profiles`, { name: "All", kind: "comprehensive" });
+    const bt = await created(`/console/applications/${app.id}/build-tokens`, { name: "CI" });
+    // CI reports a build; an agent later runs one of its tests (same name) with a log and a file.
+    await postJson("/v1/builds", { buildId: "build_link", commit: "c1", components: [
+      { name: "ad_sheepdog", changed: true, tests: [{ name: "Login.works", status: "passed" }, { name: "Login.missing", status: "failed" }] },
+    ] }, bt.buildToken);
+    const agent = await registerAgent("pool-blink");
+    const run = await created(`/console/profiles/${profile.id}/runs`, { kind: "agent", pool: "pool-blink", buildId: "build_link" });
+    await agentGet("/v1/agents/runs/next", agent.agentToken);
+    expect((await uploadFile(run.id, agent.agentToken, { name: "shot.png", test: "Login.works" }, await encodePng(solid(3, 3, [1, 2, 3])))).status).toBe(201);
+    expect((await postJson(`/v1/runs/${run.id}/results`, results([{ name: "Login.works", status: "passed", durationMs: 2, log: "the log" }]), agent.agentToken)).status).toBe(200);
+    const detail = await body(await consoleCall(`/console/runs/${run.id}`));
+    const tests = detail.build.components[0].tests;
+    const works = tests.find((t: J) => t.name === "Login.works");
+    const missing = tests.find((t: J) => t.name === "Login.missing");
+    expect(works.result).toMatchObject({ runId: run.id, hasLog: true });
+    expect(works.result.files.map((f: J) => f.name)).toContain("shot.png");
+    expect(missing.result).toBeUndefined(); // no agent run for this test → status only
+  });
 });
 
 describe("screenshot baselines", () => {

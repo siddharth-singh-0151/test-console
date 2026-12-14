@@ -978,6 +978,9 @@ form.stack {
 .filecell { display: flex; flex-direction: column; gap: 8px; }
 .attachments { display: flex; flex-wrap: wrap; gap: 12px; }
 .attach-item { display: flex; align-items: center; gap: 8px; }
+.build-tests summary { cursor: pointer; }
+.build-test-list { margin: 6px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 5px; }
+.build-test-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 2px 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .file-chip {
   display: inline-flex; align-items: center; gap: 6px;
