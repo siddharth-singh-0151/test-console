@@ -3,7 +3,9 @@
 A Bloo Tools app where engineering manages tests per application under test: manual checks,
 screenshot comparisons, Playwright and other automated tests; simple and comprehensive run
 profiles with schedules; run history with results, logs, screenshots and diffs. It also serves
-the reporting API that AT-08b's agents and SDK report to.
+the reporting API that AT-08b's agents and SDK report to, and presents each CI build per
+component — tested, untested, or a flagged **gap** (no tests, only skipped, failing, or change-line
+coverage below 80%) — with each reported test linked to the agent run that executed it.
 
 This version adds the strongest parts of Synapse, the DNIF Hypercloud QA workspace:
 
@@ -69,9 +71,12 @@ needs a live DNIF tenant.
 
 ## Checks
 
-These need Node.js 22+ on your PATH.
+`./check.sh` runs the first three together and locates a suitable Node.js itself, so it works even
+when your shell's default `node` is older than 22 (`start.sh` does the same). The individual `npm`
+scripts need Node.js 22+ on your PATH.
 
 ```sh
+./check.sh             # typecheck + unit/API tests + asset check, with a Node it finds
 npm run typecheck
 npm test               # unit and API tests in the Workers runtime (D1, R2, cron)
 npm run check:assets   # served page against asset-baseline.json
@@ -84,7 +89,7 @@ CONSOLE_URL=http://127.0.0.1:8788 npm run e2e   # against a console on another p
 | Path | What |
 |---|---|
 | `src/index.ts` | Worker entry: `/tests/api/*` → API, cron → `runScheduled`, everything else → static assets |
-| `src/api/tests/routes/` | One file per route: 10 reporting API routes (`/v1/...`) and 42 console routes (`/console/...`) |
+| `src/api/tests/routes/` | One file per route: 10 reporting API routes (`/v1/...`) and 46 console routes (`/console/...`) |
 | `src/api/tests/services/` | Run lifecycle, case matching, coverage, catalogue and other imports, screenshot comparison, run creation |
 | `src/api/tests/scheduled.ts` | Starts due schedules; ends timed-out, orphaned and unclaimed runs |
 | `src/lib/` | HTTP and validation helpers, token auth, cron parser, PNG codec, pixel diff |
@@ -102,6 +107,8 @@ CONSOLE_URL=http://127.0.0.1:8788 npm run e2e   # against a console on another p
   `src/lib/auth.ts` fails closed until it is wired in. Calls that change data also need the
   `X-Tests-Console` header, which blocks CSRF. Synapse's runner server accepted such cross-site
   requests.
+- **Rate limiting:** unauthenticated agent registration (`POST /v1/agents/register`) is capped
+  per IP at 10 attempts a minute, returning 429 with `Retry-After` when exceeded.
 - **Uploaded files:** served with `nosniff`, `Content-Security-Policy: sandbox` and, except for
   raster images, as downloads. An uploaded HTML or SVG file therefore can't run script in the
   console.
