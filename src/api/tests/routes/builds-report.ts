@@ -1,9 +1,10 @@
-import { conflict, json, MB, nowIso, readJson, tooLarge } from "../../../lib/http";
-import { arr, bool, nullableStr, object, oneOf, PATTERNS, str } from "../../../lib/validate";
+import { conflict, invalid, json, MB, nowIso, readJson, tooLarge } from "../../../lib/http";
+import { arr, bool, int, nullableStr, object, oneOf, PATTERNS, str } from "../../../lib/validate";
 import { route } from "../route";
 
 const MAX_COMPONENTS = 500;
 const MAX_TESTS = 10_000;
+const MAX_CHANGED_FILES = 1000;
 
 /** POST /v1/builds (SDK). Same buildId again adds or replaces components by name. */
 export default route({
@@ -31,7 +32,17 @@ export default route({
         };
       });
       total += tests.length;
-      return { name: str(c, "name", { max: 100 }, `${p}.name`), changed: bool(c, "changed", `${p}.changed`), tests };
+      // Optional change-coverage for the gaps view. coveredLines needs changedLines and can't exceed it.
+      const changedLines = c.changedLines === undefined || c.changedLines === null ? null : int(c, "changedLines", 0, Number.MAX_SAFE_INTEGER, `${p}.changedLines`);
+      const coveredLines = c.coveredLines === undefined || c.coveredLines === null ? null
+        : int(c, "coveredLines", 0, changedLines ?? Number.MAX_SAFE_INTEGER, `${p}.coveredLines`);
+      if (coveredLines !== null && changedLines === null) throw invalid(`${p}.coveredLines needs changedLines`);
+      const changedFiles = c.changedFiles === undefined || c.changedFiles === null ? []
+        : arr(c, "changedFiles", MAX_CHANGED_FILES, `${p}.changedFiles`).map((f, k) => {
+            if (typeof f !== "string" || f.length < 1 || f.length > 500) throw invalid(`${p}.changedFiles[${k}] must be a string of 1-500 characters`);
+            return f;
+          });
+      return { name: str(c, "name", { max: 100 }, `${p}.name`), changed: bool(c, "changed", `${p}.changed`), tests, changedLines, coveredLines, changedFiles };
     });
     if (total > MAX_TESTS) throw tooLarge(`at most ${MAX_TESTS} tests per build`);
     const names = new Set<string>();
@@ -56,11 +67,14 @@ export default route({
       ).bind(app, buildId, commit, branch, now, now),
       ...components.map((c) =>
         env.DB.prepare(
-          `INSERT INTO tc_build_components (application_id, build_id, name, changed, tests, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO tc_build_components
+             (application_id, build_id, name, changed, tests, changed_lines, covered_lines, changed_files, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (application_id, build_id, name) DO UPDATE SET
-             changed = excluded.changed, tests = excluded.tests, updated_at = excluded.updated_at`,
-        ).bind(app, buildId, c.name, c.changed ? 1 : 0, JSON.stringify(c.tests), now),
+             changed = excluded.changed, tests = excluded.tests, changed_lines = excluded.changed_lines,
+             covered_lines = excluded.covered_lines, changed_files = excluded.changed_files, updated_at = excluded.updated_at`,
+        ).bind(app, buildId, c.name, c.changed ? 1 : 0, JSON.stringify(c.tests),
+          c.changedLines, c.coveredLines, c.changedFiles.length ? JSON.stringify(c.changedFiles) : null, now),
       ),
     ];
     for (let i = 0; i < statements.length; i += 100) {

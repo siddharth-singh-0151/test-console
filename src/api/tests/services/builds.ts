@@ -8,6 +8,32 @@ export function componentState(changed: boolean, testCount: number): ComponentSt
   return changed ? "untested" : "unchanged";
 }
 
+/** A changed component is a "gap" when its tests cover less than this share of its changed lines. */
+export const COVERAGE_MIN = 0.8;
+
+export type GapReason = "no_tests" | "failing" | "only_skipped" | "low_coverage";
+
+/**
+ * Why a changed component's testing looks insufficient, or null if it's fine. Only changed
+ * components can be gaps; low_coverage needs both line numbers. This is a quality lens separate
+ * from the structural tested/untested/unchanged state, so the two can overlap.
+ */
+export function gapReason(
+  changed: boolean,
+  total: number,
+  failed: number,
+  skipped: number,
+  changedLines: number | null,
+  coveredLines: number | null,
+): GapReason | null {
+  if (!changed) return null;
+  if (total === 0) return "no_tests";
+  if (failed > 0) return "failing";
+  if (skipped === total) return "only_skipped";
+  if (changedLines && changedLines > 0 && coveredLines !== null && coveredLines / changedLines < COVERAGE_MIN) return "low_coverage";
+  return null;
+}
+
 /** A build-report test linked to the agent-run result that actually executed it (if any). */
 export interface BuildTestResult {
   runId: string;
@@ -30,10 +56,10 @@ export async function loadBuild(env: Env, applicationId: string, buildId: string
     .first<{ build_id: string; application_id: string; commit_sha: string; branch: string | null; created_at: string; updated_at: string }>();
   if (!build) return null;
   const comps = await env.DB.prepare(
-    "SELECT name, changed, tests FROM tc_build_components WHERE application_id = ? AND build_id = ? ORDER BY name",
+    "SELECT name, changed, tests, changed_lines, covered_lines, changed_files FROM tc_build_components WHERE application_id = ? AND build_id = ? ORDER BY name",
   )
     .bind(applicationId, buildId)
-    .all<{ name: string; changed: number; tests: string }>();
+    .all<{ name: string; changed: number; tests: string; changed_lines: number | null; covered_lines: number | null; changed_files: string | null }>();
   return {
     buildId: build.build_id,
     applicationId: build.application_id,
@@ -43,7 +69,20 @@ export async function loadBuild(env: Env, applicationId: string, buildId: string
     updatedAt: build.updated_at,
     components: comps.results.map((c) => {
       const tests = JSON.parse(c.tests) as BuildTest[];
-      return { name: c.name, changed: c.changed === 1, state: componentState(c.changed === 1, tests.length), tests };
+      const changed = c.changed === 1;
+      const failed = tests.filter((t) => t.status === "failed").length;
+      const skipped = tests.filter((t) => t.status === "skipped").length;
+      const changedFiles = c.changed_files ? (JSON.parse(c.changed_files) as string[]) : [];
+      return {
+        name: c.name,
+        changed,
+        state: componentState(changed, tests.length),
+        gap: gapReason(changed, tests.length, failed, skipped, c.changed_lines, c.covered_lines),
+        changedLines: c.changed_lines,
+        coveredLines: c.covered_lines,
+        changedFiles,
+        tests,
+      };
     }),
   };
 }

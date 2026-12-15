@@ -513,7 +513,7 @@ async function buildsTab(app) {
       (!br || b.branch === br) &&
       (!text || b.buildId.toLowerCase().includes(text) || b.commit.toLowerCase().includes(text) || (b.branch || "").toLowerCase().includes(text)));
     wrap.replaceChildren(shown.length
-      ? tbl(["Build", "Branch", "Commit", "Tested", "Untested", "Unchanged", "Updated"],
+      ? tbl(["Build", "Branch", "Commit", "Tested", "Untested", "Unchanged", "Gaps", "Updated"],
         shown.map((b) => h("tr", {},
           h("td", {}, h("a", { href: `#/apps/${app.id}/builds/${encodeURIComponent(b.buildId)}` }, b.buildId)),
           h("td", {}, b.branch || "—"),
@@ -521,6 +521,7 @@ async function buildsTab(app) {
           h("td", {}, b.components.tested),
           h("td", {}, b.components.untested ? badge("untested") : null, " ", b.components.untested),
           h("td", {}, b.components.unchanged),
+          h("td", {}, b.components.gaps ? h("span", { class: "gap" }, String(b.components.gaps)) : "0"),
           h("td", {}, when(b.updatedAt)))))
       : h("p", { class: "card muted" }, "No builds match your search."));
   };
@@ -530,19 +531,33 @@ async function buildsTab(app) {
   return [h("div", { class: "row", style: "margin: 0 0 10px;" }, q, branches.length ? branchSel : null), wrap];
 }
 
+const GAP_LABELS = { no_tests: "no tests", failing: "failing", only_skipped: "only skipped", low_coverage: "low coverage" };
+
 export async function buildView(appId, buildId) {
   const mount = view();
   const b = await api(`v1/builds/${encodeURIComponent(buildId)}?applicationId=${encodeURIComponent(appId)}`);
+  // Change coverage of the component's changed lines, if the build report sent it.
+  const coverage = (c) => c.changedLines == null
+    ? "—"
+    : h("span", { title: `${c.coveredLines} of ${c.changedLines} changed lines` },
+        `${c.coveredLines}/${c.changedLines}`, " ", h("span", { class: "muted" }, `(${c.changedLines ? pct(c.coveredLines / c.changedLines) : "—"})`));
+  const files = (c) => c.changedFiles && c.changedFiles.length
+    ? h("details", { class: "build-files" },
+        h("summary", { class: "small muted" }, `${c.changedFiles.length} changed ${c.changedFiles.length === 1 ? "file" : "files"}`),
+        h("ul", { class: "build-file-list small mono" }, c.changedFiles.map((f) => h("li", {}, f))))
+    : null;
   mount(
     breadcrumb(h("a", { href: `#/apps/${appId}/builds` }, "Builds"), h("span", {}, b.buildId)),
     h("div", { class: "eyebrow" }, "BUILD ARTIFACT"),
     h("h1", {}, `Build ${b.buildId}`),
     h("p", { class: "mono small muted" }, `commit ${b.commit}${b.branch ? ` · branch ${b.branch}` : ""} · reported ${when(b.createdAt)} · updated ${when(b.updatedAt)}`),
-    tbl(["Component", "Changed", "State", "Tests"],
+    tbl(["Component", "Changed", "State", "Coverage", "Gap", "Tests"],
       b.components.map((c) => h("tr", {},
-        h("td", {}, c.name),
+        h("td", {}, c.name, files(c)),
         h("td", {}, c.changed ? "yes" : "no"),
         h("td", {}, badge(c.state)),
+        h("td", {}, coverage(c)),
+        h("td", {}, c.gap ? h("span", { class: "gap" }, GAP_LABELS[c.gap] || c.gap) : "—"),
         h("td", {}, c.tests.length ? c.tests.map((t) => h("div", {}, badge(t.status), " ", t.name)) : "—")))));
 }
 

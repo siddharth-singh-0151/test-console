@@ -323,6 +323,38 @@ describe("builds", () => {
     const after = (await (await consoleCall(`/v1/builds/build_b?applicationId=${app}`)).json()) as { branch: string };
     expect(after.branch).toBe("release/9.4");
   });
+
+  it("accepts optional change coverage and flags gaps per changed component", async () => {
+    const app = await seedApp();
+    const token = await seedBuildToken(app);
+    // coveredLines needs changedLines and can't exceed it.
+    expect((await postJson("/v1/builds", { buildId: "b_c", commit: "c", components: [{ name: "x", changed: true, tests: [], coveredLines: 5 }] }, token)).status).toBe(400);
+    expect((await postJson("/v1/builds", { buildId: "b_c", commit: "c", components: [{ name: "x", changed: true, tests: [], changedLines: 10, coveredLines: 20 }] }, token)).status).toBe(400);
+    const res = await postJson("/v1/builds", { buildId: "b_gap", commit: "c1", components: [
+      { name: "none", changed: true, tests: [] },
+      { name: "fail", changed: true, tests: [{ name: "t", status: "failed" }] },
+      { name: "skip", changed: true, tests: [{ name: "t", status: "skipped" }] },
+      { name: "low", changed: true, tests: [{ name: "t", status: "passed" }], changedLines: 100, coveredLines: 40, changedFiles: ["a.py", "b.py"] },
+      { name: "ok", changed: true, tests: [{ name: "t", status: "passed" }], changedLines: 100, coveredLines: 95 },
+      { name: "stable", changed: false, tests: [] },
+    ] }, token);
+    expect(res.status).toBe(201);
+    const build = (await (await consoleCall(`/v1/builds/b_gap?applicationId=${app}`)).json()) as {
+      components: { name: string; gap: string | null; changedFiles: string[] }[];
+    };
+    const byName = Object.fromEntries(build.components.map((c) => [c.name, c]));
+    expect(byName.none!.gap).toBe("no_tests");
+    expect(byName.fail!.gap).toBe("failing");
+    expect(byName.skip!.gap).toBe("only_skipped");
+    expect(byName.low!.gap).toBe("low_coverage");
+    expect(byName.low!.changedFiles).toEqual(["a.py", "b.py"]);
+    expect(byName.ok!.gap).toBeNull();
+    expect(byName.stable!.gap).toBeNull();
+    const list = (await (await consoleCall(`/console/applications/${app}/builds`)).json()) as {
+      builds: { buildId: string; components: { gaps: number } }[];
+    };
+    expect(list.builds.find((x) => x.buildId === "b_gap")!.components.gaps).toBe(4);
+  });
 });
 
 describe("agents list and revoke", () => {

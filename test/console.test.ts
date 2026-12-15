@@ -245,7 +245,9 @@ describe("runs for a build", () => {
     expect(await body(await agentGet("/v1/agents/runs/next", agent.agentToken))).toMatchObject({ runId: run.id, buildId: "build_7", commit: "f00d" });
     const detail = await body(await consoleCall(`/console/runs/${run.id}`));
     expect(detail.run.buildId).toBe("build_7");
-    expect(detail.build.components).toEqual([{ name: "auth", changed: true, state: "untested", tests: [] }]);
+    expect(detail.build.components).toEqual([
+      { name: "auth", changed: true, state: "untested", gap: "no_tests", changedLines: null, coveredLines: null, changedFiles: [], tests: [] },
+    ]);
   });
 
   it("links each build test to its matching agent-run result (status, log, files)", async () => {

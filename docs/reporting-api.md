@@ -45,6 +45,7 @@ that ignore the new fields keep working.
 | 15 | Results: `durationMs` is optional. Names like `login.spec.ts > Login > works`, sent without `file`, are read as file `login.spec.ts`, name `Login › works`. | AT-08b's agent sends both today; the console now accepts them instead of refusing or not matching. |
 | 16 | Files: new optional, repeatable `case` parameter. Files are accepted for 10 minutes after the results, and a screenshot case is checked again when its screenshot arrives late. | Screenshot cases found by case ID; AT-08b's agent uploads files after the results. |
 | 17 | New optional call `POST /v1/runs/{runId}/log`: output while the run is going. | The console shows live output, and keeps the last output when a run never reports. |
+| 18 | Builds: new optional `branch`, and per component `changedLines`, `coveredLines`, `changedFiles`. | Branch shown/filterable; change coverage drives a per-component "gap" flag (no tests, only skipped, failing, or line coverage below 80%). |
 
 ### Answers to AT-08b's questions
 
@@ -308,26 +309,39 @@ Authorization: the application's build token.
 {
   "buildId": "build_42",
   "commit": "abc123",
+  "branch": "release/9.4",
   "components": [
-    { "name": "auth", "changed": true, "tests": [ { "name": "login works", "status": "passed" } ] },
+    { "name": "auth", "changed": true,
+      "tests": [ { "name": "login works", "status": "passed" } ],
+      "changedLines": 120, "coveredLines": 108, "changedFiles": ["worker/auth.js"] },
     { "name": "billing", "changed": true, "tests": [] }
   ]
 }
 ```
 
 - `buildId`: 1–100 characters from `A–Z a–z 0–9 . _ -`, unique within the token's application.
+- `branch` (optional, v1.1): the branch the build was produced for. Shown and filterable in the
+  Builds UI. Kept on re-report unless a later report sets it again.
 - `components[].name`: 1–100 characters. `changed`: boolean. `tests`: may be empty; each test
   has `name` and `status` (`passed`, `failed` or `skipped`).
+- `components[].changedLines`, `coveredLines` (optional, v1.1): the component's total changed
+  lines and how many of them the tests exercised. `coveredLines` requires `changedLines` and may
+  not exceed it (400 otherwise). Omit both when you have no coverage to report.
+- `components[].changedFiles` (optional, v1.1): up to 1,000 changed file paths (≤500 characters
+  each), shown as context on the build page. Not used in any computation.
 - The console marks each component **tested** (it has tests), **untested** (`changed` is true
-  and `tests` is empty, as drafted) or **unchanged** (`changed` is false and `tests` is empty).
+  and `tests` is empty) or **unchanged** (`changed` is false and `tests` is empty). Separately, it
+  flags a changed component as a **gap** when it has no tests, only skipped tests, any failing
+  test, or line coverage below 80% (`coveredLines / changedLines`). Gap is a quality lens, so it
+  overlaps the untested state by design.
 - Posting the same `buildId` again adds components or replaces them by `name`, so separate CI
   jobs can each report their own. The `commit` must match the first report (409 otherwise).
 
 Response 201 `{ "ok": true }` for a new build; 200 `{ "ok": true }` when an existing build was
 updated. Treat any 2xx as success.
 
-Errors: 400; 401/403; 409 commit mismatch; 413 body over 10 MB, more than 500 components or
-more than 10,000 tests.
+Errors: 400 (including `coveredLines` without or above `changedLines`); 401/403; 409 commit
+mismatch; 413 body over 10 MB, more than 500 components or more than 10,000 tests.
 
 ## 7. Console and operator calls
 
@@ -339,7 +353,8 @@ Agents and the SDK don't call them.
 - `POST /v1/agents/{agentId}/revoke`: the agent's token stops working (401) and any run assigned
   to it ends with `error`. Response 200 `{ "ok": true }`.
 - `GET /v1/builds/{buildId}?applicationId=app_1`: the build report, with each component's
-  `state` (`tested`, `untested` or `unchanged`).
+  `state` (`tested`, `untested` or `unchanged`), `gap` (`no_tests`, `failing`, `only_skipped`,
+  `low_coverage` or `null`), `changedLines`, `coveredLines` and `changedFiles`.
 
 Creating tokens and everything else the console does (applications, cases, profiles, schedules,
 manual checks, baselines) uses the console's own screens and isn't part of this contract.
