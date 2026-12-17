@@ -21,14 +21,20 @@ export default route({
     const key = `tests/baselines/${c.id}/${newId("bl")}.png`;
     await env.BUCKET.put(key, bytes, { httpMetadata: { contentType: "image/png" } });
     const now = nowIso();
+    let updated = 0;
     try {
-      await env.DB.prepare(
+      const res = await env.DB.prepare(
         `UPDATE tc_cases SET baseline_key = ?, baseline_width = ?, baseline_height = ?, baseline_by = ?, baseline_at = ?, updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND type = 'screenshot'`,
       ).bind(key, size.width, size.height, user.email, now, now, c.id).run();
+      updated = res.meta.changes;
     } catch (err) {
       await env.BUCKET.delete(key);
       throw err;
+    }
+    if (updated === 0) {
+      await env.BUCKET.delete(key);
+      throw conflict("only screenshot-comparison cases have a baseline");
     }
     if (c.baseline_key) await env.BUCKET.delete(c.baseline_key);
     return json(caseOut(await getCase(env, c.id)));

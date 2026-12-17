@@ -517,4 +517,25 @@ describe("deleting an application", () => {
     expect((await consoleCall(`/console/runs/${run.id}`)).status).toBe(404);
     expect((await consoleCall("/console/runs/run_nope", "DELETE")).status).toBe(404);
   });
+
+  it("recomputes case lastResult from the previous run when the latest run is deleted", async () => {
+    const app = await appWithCases();
+    const profile = await created(`/console/applications/${app.id}/profiles`, { name: "All", kind: "comprehensive" });
+    const agent = await registerAgent("pool-del-recompute");
+    const run1 = await created(`/console/profiles/${profile.id}/runs`, { kind: "agent", pool: "pool-del-recompute" });
+    await agentGet("/v1/agents/runs/next", agent.agentToken);
+    await postJson(`/v1/runs/${run1.id}/results`, results([{ name: "Login › works", file: "login.spec.ts", status: "passed", durationMs: 1 }]), agent.agentToken);
+    const run2 = await created(`/console/profiles/${profile.id}/runs`, { kind: "agent", pool: "pool-del-recompute" });
+    await agentGet("/v1/agents/runs/next", agent.agentToken);
+    await postJson(`/v1/runs/${run2.id}/results`, results([{ name: "Login › works", file: "login.spec.ts", status: "failed", durationMs: 1 }]), agent.agentToken);
+
+    const casesBefore = (await body(await consoleCall(`/console/applications/${app.id}/cases`))).cases as J[];
+    const loginBefore = casesBefore.find((c) => c.key === "login.spec.ts › Login › works")!;
+    expect(loginBefore.lastResult).toMatchObject({ runId: run2.id, status: "failed" });
+
+    expect((await consoleCall(`/console/runs/${run2.id}`, "DELETE")).status).toBe(200);
+    const casesAfter = (await body(await consoleCall(`/console/applications/${app.id}/cases`))).cases as J[];
+    const loginAfter = casesAfter.find((c) => c.key === "login.spec.ts › Login › works")!;
+    expect(loginAfter.lastResult).toMatchObject({ runId: run1.id, status: "passed" });
+  });
 });

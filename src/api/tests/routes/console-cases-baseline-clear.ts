@@ -8,10 +8,11 @@ export default route({
   async handler({ env, params }) {
     const c = await getCase(env, params.caseId!);
     if (c.type !== "screenshot") throw conflict("only screenshot-comparison cases have a baseline");
-    await env.DB.prepare(
+    const res = await env.DB.prepare(
       `UPDATE tc_cases SET baseline_key = NULL, baseline_width = NULL, baseline_height = NULL, baseline_by = NULL,
-         baseline_at = NULL, updated_at = ? WHERE id = ?`,
+         baseline_at = NULL, updated_at = ? WHERE id = ? AND type = 'screenshot'`,
     ).bind(nowIso(), c.id).run();
+    if (res.meta.changes === 0) throw conflict("only screenshot-comparison cases have a baseline");
     if (c.baseline_key) await env.BUCKET.delete(c.baseline_key);
     return json(caseOut(await getCase(env, c.id)));
   },

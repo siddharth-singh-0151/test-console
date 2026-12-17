@@ -1,0 +1,59 @@
+Future Fixes
+
+Completed a full, file-by-file read and bug review across ~/Documents/AGY/Testing Task/test-console (backend migrations/, src/lib/, src/api/tests/, frontend        
+public/tests/, scripts/, e2e/, docs/, and test/).
+──────
+1. Frontend Bugs & API Mismatches (public/tests/)                                                                                                                   
+                                                                                                                                                                  
+1. Medium — runsTab status filter has non-existent "cancelled" and omits "skipped" (public/tests/app-view.js:452-453)                                               
+  • Cancelled runs are stored with status: "error" (console-runs-cancel.ts:11), so "cancelled" never matches any run, while valid "skipped" runs cannot be        
+  filtered.
+2. Medium — Clearing pool on "Run on an agent" causes HTTP 400 (public/tests/app-view.js:359)                                                                       
+  • Sends pool: pool.value (""), which optStr in console-runs-start.ts:17 rejects with 400 instead of falling back to "default" (unlike addSchedule).
+3. Medium — Broken baseline image & invalid Approve button on too_large / invalid comparisons (public/tests/run-view.js:168-184)                                    
+  • compare.ts:31-40 returns too_large / invalid before checking baseline_key. When no baseline exists yet, the UI renders <img src=".../baseline"> (404 broken   
+  image) and shows "Approve as the new baseline" (which always fails with 409).                                                                                   
+4. Medium — Live polling loops on 401/404 and schedules after navigation (public/tests/run-view.js:11-60)                                                           
+  • schedulePoll catches all errors and reschedules every 5 s, even on 401 (re-mounting sign-in) or 404 (deleted run); line 59 also calls schedulePoll(runId) even
+  if !mount.current() (user navigated away while fetch was in flight).                                                                                            
+5. Low/Medium — Stale token tables after creating registration/build tokens (public/tests/app.js:253-265, public/tests/app-view.js:578-582)                         
+  • Creating a token displays secretBox but doesn't refresh the tokens list/metric card until page reload.                                                        
+6. Low/Medium — Manual checklist actions reset scroll & lose focus (public/tests/run-view.js:114-265)                                                               
+  • Pass/Fail/Skip, screenshot upload, and attachment delete call runView(run.id) without preserving scroll/focus.                                                
+7. Low — Inline style="..." attributes (14 places) (public/tests/app.js:238, public/tests/app-view.js:26, public/tests/run-view.js:32)  
+  • Will be blocked under a strict style-src 'self' CSP without 'unsafe-inline'.
+8. Low — Minor UI/a11y: "default" string vs number in agentsView pools metric (app.js:301); schedule edit Cancel doesn't reset discarded inputs (app-view.js:415);  
+wordmark SVG lacks role="img" (index.html:14); button.small is 12px vs standard button 11px (styles.css:277).          
+──────
+2. Backend Bugs & Races (src/)
+
+1. Medium — TOCTOU race on commit_sha conflict in build reporting (src/api/tests/routes/builds-report.ts:56-67)
+  • Two concurrent POST /v1/builds calls for the same new buildId with different commit values can both pass existing === null, causing the second to overwrite   
+  components and return 201 instead of 409.           
+2. Medium — TOCTOU race deleting manual attachment (src/api/tests/routes/console-files-delete.ts:9-17)
+  • DELETE FROM tc_artifacts WHERE id = ? does not guard WHERE EXISTS (SELECT 1 FROM tc_runs WHERE id = ? AND kind = 'manual' AND status = 'running'), so a       
+  concurrent finish can close the run before the delete runs.                                                                     
+3. Medium — R2 orphan on concurrent baseline uploads (src/api/tests/routes/console-cases-baseline-upload.ts:21-39)     
+  • Two concurrent uploads both read the prior c.baseline_key and delete only that, orphaning the intermediate uploaded PNG in R2.
+4. Medium — Keyset pagination drops same-second runs if beforeId was deleted (src/api/tests/routes/console-runs-list.ts:16-28)
+  • Falls back to created_at < ? when cursor === null.
+5. Medium — Schedule PATCH advances next_run_at when cron/enabled are unchanged (src/api/tests/routes/console-schedules-update.ts:10-14)
+  • Editing only pool or ref recalculates next_run_at, skipping a schedule already due in the current minute.
+6. Low/Medium — Unbounded tc_build_components scan in builds list (src/api/tests/routes/console-builds-list.ts:14-20)
+  • Evaluates json_each(tests) across all builds for application_id rather than scoping to the 50 returned build_ids.
+
+──────
+3. Tests, Docs & Porting (test/, docs/, wrangler.jsonc)
+
+1. Critical for Porting — docs/porting.md omits 0002_fixes.sql and 0003_build_coverage.sql (docs/porting.md:15)
+  • Only mentions 0001_test_console.sql; omitting 0002 and 0003 will cause runtime SQL errors (poll_token, branch, tc_rate_limits,
+  changed_lines/covered_lines/changed_files).
+2. Low/Medium — Flaky minute-boundary rate-limit test (test/reporting.test.ts:39-49)
+  • Uses real Date.now() across a 60 s fixed window; crossing a minute boundary mid-loop returns 201 instead of 429.
+3. Low — 5 untested console routes: GET /console/applications/:appId, PATCH/DELETE /console/profiles/:profileId, DELETE /console/schedules/:scheduleId, GET         
+/console/runs/:runId/log.
+4. Low — Doc drift: pollToken & 400 missing in reporting-api.md / reporting-api.openapi.yaml; Build.branch, changedFiles nullability & 400 in openapi.yaml; 429     
+omitted on POST /v1/agents/register in reporting-api.md:141; data-model.md omits 0002/0003 columns/tables; merge-plan.md has stale folder name & test count (88 vs  
+109).
+5. Deployment blockers (external): wrangler.jsonc:20 placeholder database_id, blooToolsUser() stub in auth.ts, worker/access.js APPS + API bypasses, clientIp()     
+"unknown" fallback off Cloudflare edge, and e2e/playwright.config.ts channel: "chrome".
