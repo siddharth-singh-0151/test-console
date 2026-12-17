@@ -71,18 +71,22 @@ test("AT-08a acceptance, merged with Synapse: catalogue, coverage, manual run, a
   await test.step("add simple, comprehensive and test-path profiles", async () => {
     await page.click("a:text('Profiles and schedules')");
     await expect(page.locator("h2", { hasText: "Add a profile" })).toBeVisible();
-    await page.fill("input[name=name]", "Smoke");
-    await page.click("text=Add profile");
+    // Scope to the add-profile form: each existing profile also renders a hidden Edit form with the
+    // same field names, so an unscoped input[name=name] would match more than one element.
+    const addBtn = { name: "Add profile", exact: true } as const;
+    const addProfile = page.locator("form", { has: page.getByRole("button", addBtn) });
+    await addProfile.locator("input[name=name]").fill("Smoke");
+    await addProfile.getByRole("button", addBtn).click();
     await expect(page.locator(".card", { hasText: "Smoke" }).first()).toContainText("--grep @smoke");
-    await page.fill("input[name=name]", "Full");
-    await page.selectOption("select[name=kind]", "comprehensive");
-    await page.click("text=Add profile");
+    await addProfile.locator("input[name=name]").fill("Full");
+    await addProfile.locator("select[name=kind]").selectOption("comprehensive");
+    await addProfile.getByRole("button", addBtn).click();
     await expect(page.locator(".card", { hasText: "Full" }).first()).toContainText("5 automated, 6 manual");
-    await page.fill("input[name=name]", "Login only");
-    await page.selectOption("select[name=kind]", "simple");
-    await page.fill("input[name=tag]", "");
-    await page.fill("textarea[name=paths]", "login.spec.ts");
-    await page.click("text=Add profile");
+    await addProfile.locator("input[name=name]").fill("Login only");
+    await addProfile.locator("select[name=kind]").selectOption("simple");
+    await addProfile.locator("input[name=tag]").fill("");
+    await addProfile.locator("textarea[name=paths]").fill("login.spec.ts");
+    await addProfile.getByRole("button", addBtn).click();
     await expect(page.locator(".card", { hasText: "Login only" }).first()).toContainText("tests in login.spec.ts");
   });
 
@@ -223,7 +227,9 @@ test("AT-08a acceptance, merged with Synapse: catalogue, coverage, manual run, a
     await page.goto(`/tests/#/apps/${applicationId}/profiles`);
     const pool = `e2e-${Date.now().toString(36)}`;
     const reg = await (await request.post("/tests/api/console/registration-tokens", { headers: H, data: { note: "e2e schedule" } })).json();
-    const smoke = page.locator(".card", { hasText: "Smoke" }).first();
+    // Every profile card embeds a (hidden) edit form whose Kind option reads "Simple (a smoke
+    // subset)", so an unscoped hasText:"Smoke" matches all cards; target the Smoke card by its name.
+    const smoke = page.locator(".card").filter({ has: page.getByText("Smoke", { exact: true }) });
     await smoke.locator("input[name=cron]").fill("* * * * *");
     await smoke.locator("input[name=pool]").fill(pool);
     await smoke.locator("text=Add schedule").click();

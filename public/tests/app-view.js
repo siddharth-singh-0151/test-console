@@ -537,7 +537,7 @@ export async function buildView(appId, buildId) {
   const mount = view();
   const b = await api(`v1/builds/${encodeURIComponent(buildId)}?applicationId=${encodeURIComponent(appId)}`);
   // Change coverage of the component's changed lines, if the build report sent it.
-  const coverage = (c) => c.changedLines == null
+  const coverage = (c) => c.changedLines == null || c.coveredLines == null
     ? "—"
     : h("span", { title: `${c.coveredLines} of ${c.changedLines} changed lines` },
         `${c.coveredLines}/${c.changedLines}`, " ", h("span", { class: "muted" }, `(${c.changedLines ? pct(c.coveredLines / c.changedLines) : "—"})`));
