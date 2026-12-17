@@ -47,10 +47,12 @@ async function appsView() {
   let totalManual = 0;
   applications.forEach((a) => {
     if (a.coverage) {
-      totalCases += (a.coverage.cases || 0);
+      // The coverage buckets partition every case, so their sum is the case total (the API's
+      // coverage object has no separate `cases` field).
       totalAutomated += (a.coverage.automated || 0);
       totalPartial += (a.coverage.partial || 0);
       totalManual += (a.coverage.manual || 0);
+      totalCases += (a.coverage.automated || 0) + (a.coverage.partial || 0) + (a.coverage.manual || 0);
     }
   });
   const autoRate = totalCases ? `${Math.round((totalAutomated / totalCases) * 100)}%` : "0%";
