@@ -63,22 +63,33 @@ export default route({
       env.DB.prepare(
         `INSERT INTO tc_builds (application_id, build_id, commit_sha, branch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (application_id, build_id) DO UPDATE SET updated_at = excluded.updated_at,
-           branch = COALESCE(excluded.branch, tc_builds.branch)`,
+           branch = COALESCE(excluded.branch, tc_builds.branch)
+         WHERE tc_builds.commit_sha = excluded.commit_sha`,
       ).bind(app, buildId, commit, branch, now, now),
       ...components.map((c) =>
         env.DB.prepare(
           `INSERT INTO tc_build_components
              (application_id, build_id, name, changed, tests, changed_lines, covered_lines, changed_files, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM tc_builds WHERE application_id = ? AND build_id = ? AND commit_sha = ?)
            ON CONFLICT (application_id, build_id, name) DO UPDATE SET
              changed = excluded.changed, tests = excluded.tests, changed_lines = excluded.changed_lines,
              covered_lines = excluded.covered_lines, changed_files = excluded.changed_files, updated_at = excluded.updated_at`,
         ).bind(app, buildId, c.name, c.changed ? 1 : 0, JSON.stringify(c.tests),
-          c.changedLines, c.coveredLines, c.changedFiles.length ? JSON.stringify(c.changedFiles) : null, now),
+          c.changedLines, c.coveredLines, c.changedFiles.length ? JSON.stringify(c.changedFiles) : null, now,
+          app, buildId, commit),
       ),
     ];
     for (let i = 0; i < statements.length; i += 100) {
       await env.DB.batch(statements.slice(i, i + 100));
+    }
+    // The pre-read above can be stale: a concurrent first report with another commit may have won.
+    // The writes are guarded by the stored commit, so in that case none of this call's data landed.
+    const stored = await env.DB.prepare("SELECT commit_sha FROM tc_builds WHERE application_id = ? AND build_id = ?")
+      .bind(app, buildId)
+      .first<{ commit_sha: string }>();
+    if (stored && stored.commit_sha !== commit) {
+      throw conflict(`build ${buildId} was first reported for commit ${stored.commit_sha}`);
     }
     return json({ ok: true }, existing ? 200 : 201);
   },
