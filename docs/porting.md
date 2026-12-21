@@ -12,7 +12,7 @@ from anything below.
 | `src/lib/` | the repo's shared helpers | Reuse the repo's JSON/error helpers if they already exist; keep `png.ts`, `diff.ts`, `cron.ts`. |
 | `package.json` dependency `yaml` | the repo's dependencies | Used by the catalogue import (Synapse's YAML case files). |
 | `public/tests/` | the served-pages directory | Plain ES modules and CSS; no build step, no inline script. |
-| `migrations/0001_test_console.sql` | `migrations/<next number>_test_console.sql` | Tables are prefixed `tc_`. |
+| `migrations/0001_test_console.sql`, `0002_fixes.sql`, `0003_build_coverage.sql` | `migrations/<next number>_test_console.sql`, `<next number + 1>_fixes.sql`, `<next number + 2>_build_coverage.sql` | Copy all three and keep their order. 0002 and 0003 only `ALTER` or add to what 0001 creates (`poll_token`, `branch`, `tc_rate_limits`, and the `changed_lines`, `covered_lines` and `changed_files` columns), so skipping them causes runtime SQL errors. Tables are prefixed `tc_`. |
 | `docs/data-model.md` | a section of `docs/data-model.md` | |
 | `docs/reporting-api.md`, `.openapi.yaml` | `docs/` | The published contract for AT-08b. |
 | `test/`, `e2e/`, `scripts/` | the repo's test and script folders | |
@@ -59,8 +59,10 @@ from anything below.
 1. **Create the D1 database and set its id.** `wrangler d1 create <database>` prints a
    `database_id`; put it in the Worker config, replacing the standalone placeholder
    `00000000-0000-0000-0000-000000000000` in `wrangler.jsonc`.
-2. **Renumber the migration.** Rename `0001_test_console.sql` to the repo's next migration number,
-   then `wrangler d1 migrations apply <database> --remote`.
+2. **Renumber the migrations.** Rename `0001_test_console.sql`, `0002_fixes.sql` and
+   `0003_build_coverage.sql` to the repo's next three migration numbers, in that order. 0002 and 0003
+   alter tables that 0001 creates, so they must sort after it. Then run
+   `wrangler d1 migrations apply <database> --remote`, and confirm it lists all three as applied.
 3. Deploy the Worker.
 4. Publish `docs/reporting-api.md` and send it to AT-08b's lead for review (acceptance criterion 1).
 5. Create a registration token on the Agents page for AT-08b, or run `scripts/stub-agent.mjs` as the
