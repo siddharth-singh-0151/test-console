@@ -1071,6 +1071,13 @@ pre.live {
   border-left: 3px solid var(--bloo-signal-2);
 }
 
+/* A log or error box inside a table cell. word-break: break-word lets the text wrap at any character,
+   so the browser treats its minimum width as one character, and the auto table layout squeezes the
+   column down to that when the neighbouring columns hold long text. Keep a readable floor. */
+td pre {
+  min-width: 24ch;
+}
+
 /* ---------------- Callouts & Alerts ---------------- */
 .secret {
   background: rgba(232, 164, 76, 0.08);
