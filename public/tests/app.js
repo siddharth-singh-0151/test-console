@@ -1,4 +1,4 @@
-import { action, api, view, badge, coverageBar, field, formData, h, metricCard, mount, secretBox, tbl, toast, when } from "./core.js";
+import { action, api, view, badge, COVERAGE_LABELS, coverageBar, field, formData, h, metricCard, mount, secretBox, tbl, toast, when } from "./core.js";
 import { appView, caseView, buildView } from "./app-view.js";
 import { runView, stopRefresh } from "./run-view.js";
 
@@ -82,7 +82,7 @@ async function appsView() {
         h("div", { class: "small" }, `${total} cases`, total ? ": " : "",
           Object.entries(a.caseCounts).map(([t, n]) => `${n} ${typeNames[t] || t}`).join(", ")),
         total ? h("div", { class: "row small mt6" }, coverageBar(a.coverage),
-          `${a.coverage.automated} automated · ${a.coverage.partial} partial · ${a.coverage.manual} manual`,
+          `${a.coverage.automated} ${COVERAGE_LABELS.automated} · ${a.coverage.partial} ${COVERAGE_LABELS.partial} · ${a.coverage.manual} ${COVERAGE_LABELS.manual}`,
           a.coverage.failing ? h("span", {}, badge("failed"), ` ${a.coverage.failing}`) : null) : null,
         a.targetUrl ? h("div", { class: "small muted mono" }, `site ${a.targetUrl}`) : null,
         h("div", { class: "small muted mt6" }, a.lastRun ? `Last run ${when(a.lastRun.createdAt)} · ${a.lastRun.profileName}` : "No runs yet"),
@@ -229,7 +229,7 @@ async function appsView() {
     h("div", { class: "metrics-row" },
       metricCard("Applications", applications.length, "Managed test targets"),
       metricCard("Total Cases", totalCases, `${totalAutomated} automated`),
-      metricCard("Automation Rate", autoRate, `${totalPartial} partial · ${totalManual} manual`),
+      metricCard("Automation Rate", autoRate, `${totalPartial} ${COVERAGE_LABELS.partial} · ${totalManual} ${COVERAGE_LABELS.manual}`),
       metricCard("Test Types", "3 Supported", "Playwright · Screenshot · Manual")),
     h("div", { class: "eyebrow" }, "ENGINEERING · ASSURANCE & TESTING"),
     h("h1", {}, "Applications"),

@@ -1,7 +1,7 @@
-import { action, api, view, badge, breadcrumb, coverageBar, downloadCsv, duration, field, formData, h, metricCard, pct, secretBox, span, tags, tbl, toast, when } from "./core.js";
+import { action, api, view, badge, breadcrumb, COVERAGE_LABELS, coverageBadge, coverageBar, downloadCsv, duration, field, formData, h, metricCard, pct, secretBox, span, tags, tbl, toast, when } from "./core.js";
 
 const TYPES = { manual: "Manual check", screenshot: "Screenshot comparison", playwright: "Playwright", automated: "Other automated" };
-const COVERAGE = { automated: "automated", partial: "partial", manual: "manual" };
+const COVERAGE = COVERAGE_LABELS;
 const LAST = { passed: "passed", failed: "failed", skipped: "skipped", notrun: "not run" };
 const splitTags = (s) => (s || "").split(/[\s,]+/).filter(Boolean);
 const lines = (s) => (s || "").split("\n").map((l) => l.trim()).filter(Boolean);
@@ -114,7 +114,7 @@ async function casesTab(app) {
       h("td", {}, h("a", { href: `#/cases/${c.id}` }, c.title), c.key ? h("div", { class: "small muted mono" }, c.key) : null),
       h("td", { class: "small nowrap" }, TYPES[c.type], c.type === "screenshot" && !c.hasBaseline ? h("div", {}, badge("no_baseline")) : null),
       h("td", { class: "small" }, c.priority ? h("span", { class: "tag" }, c.priority) : "—"),
-      h("td", {}, badge(c.coverage)),
+      h("td", {}, coverageBadge(c.coverage)),
       h("td", {}, lastCell(c)),
       h("td", {}, tags(c.tags.filter((t) => !t.startsWith("layer:") && !t.startsWith("area:")).slice(0, 4))))), { class: "cases" });
 
@@ -144,7 +144,7 @@ async function casesTab(app) {
         h("span", { class: "chev" }),
         h("strong", {}, name),
         prio ? h("span", { class: "tag" }, prio) : null,
-        h("span", { class: "small muted" }, `${s.cases} cases · ${s.automated} automated · ${s.partial} partial · ${s.manual} manual`),
+        h("span", { class: "small muted" }, `${s.cases} cases · ${s.automated} ${COVERAGE_LABELS.automated} · ${s.partial} ${COVERAGE_LABELS.partial} · ${s.manual} ${COVERAGE_LABELS.manual}`),
         s.failed ? h("span", { class: "small" }, badge("failed"), ` ${s.failed}`) : null,
         h("span", { class: "spacer" }),
         coverageBar(s));
@@ -169,7 +169,7 @@ async function casesTab(app) {
       h("div", { class: "row" },
         h("strong", { style: "font-size: 15px;" }, `${(t.cases || 0).toLocaleString()} cases`),
         h("span", {}, badge("automated"), ` ${t.automated} (${share(t.automated)})`),
-        h("span", {}, badge("partial"), ` ${t.partial}`),
+        h("span", {}, coverageBadge("partial"), ` ${t.partial}`),
         h("span", {}, badge("manual"), ` ${t.manual}`),
         h("span", { class: "spacer" }),
         coverageBar(t, "wide")),
@@ -180,7 +180,7 @@ async function casesTab(app) {
         h("span", {}, badge("skipped"), ` ${t.skipped}`),
         h("span", {}, `${t.notRun ?? 0} not run`)),
       h("p", { class: "small muted mt6" },
-        "Automated: an agent result has linked to the case by ID or key. Partial: automated case not yet run/linked. Manual: checked by a person."));
+        "Automated: an agent result has linked to the case by ID or key. No result: an automated case that no test has reported yet. Manual: checked by a person."));
   };
 
   async function load() {
@@ -668,7 +668,7 @@ export async function caseView(caseId) {
     h("div", { class: "eyebrow" }, "TEST CASE"),
     h("div", { class: "row" },
       h("h1", {}, c.ref ? `${c.ref} · ${c.title}` : c.title),
-      badge(c.coverage),
+      coverageBadge(c.coverage),
       c.lastResult ? badge(c.lastResult.status) : null),
     h("p", { class: "muted" }, TYPES[c.type], c.priority ? ` · ${c.priority}` : "", ` · from ${c.source}`, " · ", tags(c.tags)),
     h("div", { class: "card" }, h("h2", {}, "Recent results"), historyTable),
