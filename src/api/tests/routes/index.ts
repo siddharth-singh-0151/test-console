@@ -8,6 +8,7 @@ import agentsRevoke from "./agents-revoke";
 import agentsRunsNext from "./agents-runs-next";
 import buildsGet from "./builds-get";
 import buildsReport from "./builds-report";
+import profilesRunsStart from "./profiles-runs-start";
 import runsArtifacts from "./runs-artifacts";
 import runsLog from "./runs-log";
 import runsResults from "./runs-results";
@@ -68,6 +69,7 @@ export const routes: Route[] = [
   agentsRunsNext,
   buildsGet,
   buildsReport,
+  profilesRunsStart,
   runsArtifacts,
   runsLog,
   runsResults,
