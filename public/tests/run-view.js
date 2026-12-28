@@ -1,4 +1,4 @@
-import { action, api, view, badge, breadcrumb, duration, fileUrl, h, lightbox, mount, pct, span, tbl, toast, when } from "./core.js";
+import { action, api, ApiError, view, badge, breadcrumb, duration, fileUrl, h, lightbox, mount, pct, span, tbl, toast, when } from "./core.js";
 import { countsLine } from "./app-view.js";
 
 let timer = null;
@@ -9,13 +9,16 @@ function schedulePoll(runId) {
   timer = setTimeout(async () => {
     if (location.hash !== `#/runs/${runId}`) return;
     try { await runView(runId, { polling: true }); }
-    catch { if (location.hash === `#/runs/${runId}`) schedulePoll(runId); }
+    catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) return;
+      if (location.hash === `#/runs/${runId}`) schedulePoll(runId);
+    }
   }, 5000);
 }
 
-export async function runView(runId, { polling = false } = {}) {
+export async function runView(runId, { polling = false, preserveScroll = polling } = {}) {
   const mount = view();
-  const prevScroll = polling ? window.scrollY : 0;
+  const prevScroll = preserveScroll ? window.scrollY : 0;
   const openDetails = polling ? [...document.querySelectorAll("main details")].map((d, i) => (d.open ? i : -1)).filter((i) => i >= 0) : [];
   const data = await api(`console/runs/${runId}`);
   const { run } = data;
@@ -29,7 +32,7 @@ export async function runView(runId, { polling = false } = {}) {
       h("a", { href: `#/apps/${app.id}/runs` }, `${app.name} runs`),
       h("span", {}, run.profileName || "Run")),
     h("div", { class: "eyebrow" }, "RUN DETAIL"),
-    h("div", { class: "row", style: "margin-bottom: 12px;" },
+    h("div", { class: "row mb12" },
       h("h1", {}, run.profileName || "Run"),
       badge(run.status),
       h("span", { class: "spacer" }),
@@ -44,7 +47,7 @@ export async function runView(runId, { polling = false } = {}) {
         await api(`console/runs/${run.id}`, { method: "DELETE" });
         toast("Run deleted"); location.hash = `#/apps/${app.id}/runs`;
       }) }, "Delete run")),
-    run.statusReason ? h("div", { class: "error-box", style: "margin-bottom: 16px;" }, run.statusReason) : null,
+    run.statusReason ? h("div", { class: "error-box mb16" }, run.statusReason) : null,
     summary(run, data.build, app),
     liveOutput(run),
     run.kind === "manual" ? checklist(data) : agentResults(data),
@@ -53,11 +56,11 @@ export async function runView(runId, { polling = false } = {}) {
   if (polling) {
     const details = document.querySelectorAll("main details");
     for (const idx of openDetails) if (details[idx]) details[idx].open = true;
-    window.scrollTo(0, prevScroll);
   }
+  if (preserveScroll) window.scrollTo(0, prevScroll);
   for (const pre of document.querySelectorAll("pre.live")) pre.scrollTop = pre.scrollHeight;
   stopRefresh();
-  if (live) schedulePoll(runId);
+  if (live && mount.current()) schedulePoll(runId);
 }
 
 function summary(run, build, app) {
@@ -111,7 +114,7 @@ function manualAttachments(files, open, runId) {
       isMedia(f) ? tile(f, items, media.indexOf(f)) : fileChip(f),
       open ? h("button", { type: "button", class: "danger small", onclick: action(async () => {
         if (!confirm(`Remove attachment ${f.name}?`)) return;
-        await api(`console/files/${f.id}`, { method: "DELETE" }); toast("Attachment removed"); await runView(runId);
+        await api(`console/files/${f.id}`, { method: "DELETE" }); toast("Attachment removed"); await runView(runId, { preserveScroll: true });
       }) }, "Remove") : null)));
 }
 
@@ -165,23 +168,25 @@ function agentResults({ run, results, files }) {
     for (const f of comparisons) {
       const c = f.comparison;
       const result = results.find((r) => r.files.includes(f.id));
-      const approve = c.status === "match" ? null : h("button", { class: "primary", onclick: action(async () => {
-        await api(`console/files/${f.id}/approve`, { method: "POST" }); toast("Approved as the new baseline"); await runView(run.id);
+      const canApprove = c.status === "no_baseline" || c.status === "differs" || c.status === "size_mismatch";
+      const showBaseline = c.status === "match" || c.status === "differs" || c.status === "size_mismatch";
+      const approve = !canApprove ? null : h("button", { class: "primary", onclick: action(async () => {
+        await api(`console/files/${f.id}/approve`, { method: "POST" }); toast("Approved as the new baseline"); await runView(run.id, { preserveScroll: true });
       }) }, "Approve as the new baseline");
       // The lightbox cycles baseline → this run → difference, in the order the figures appear.
       const items = [];
-      const baselineIdx = c.status !== "no_baseline"
+      const baselineIdx = showBaseline
         ? items.push({ src: fileUrl(`console/cases/${c.caseId}/baseline`), name: "approved baseline", kind: "image" }) - 1 : -1;
       const actualIdx = items.push({ src: mediaSrc(f), name: "this run", kind: "image" }) - 1;
       const diffIdx = c.hasDiff
         ? items.push({ src: fileUrl(`console/files/${f.id}/diff`), name: "difference", kind: "image" }) - 1 : -1;
       out.push(h("div", { class: "card" },
-        h("div", { class: "row" }, h("strong", { style: "font-size: 15px;" }, result ? (result.caseTitle || result.name) : f.test), badge(c.status),
+        h("div", { class: "row" }, h("strong", { class: "fs15" }, result ? (result.caseTitle || result.name) : f.test), badge(c.status),
           h("span", { class: "small muted" }, c.status === "match" || c.status === "differs" ? `${pct(c.ratio)} of pixels differ (allowed ${pct(c.threshold)})` : ""),
           h("span", { class: "spacer" }), approve,
           c.caseId ? h("a", { class: "small", href: `#/cases/${c.caseId}` }, "Case") : null),
         h("div", { class: "compare mt10" },
-          h("figure", {}, h("figcaption", {}, "Approved baseline"), c.status === "no_baseline" ? h("p", { class: "small muted" }, "None yet") : zoom(h("img", { src: fileUrl(`console/cases/${c.caseId}/baseline`), alt: "baseline", loading: "lazy" }), items, baselineIdx)),
+          h("figure", {}, h("figcaption", {}, "Approved baseline"), showBaseline ? zoom(h("img", { src: fileUrl(`console/cases/${c.caseId}/baseline`), alt: "baseline", loading: "lazy" }), items, baselineIdx) : h("p", { class: "small muted" }, c.status === "no_baseline" ? "None yet" : "Not compared")),
           h("figure", {}, h("figcaption", {}, `This run (${c.width ?? "?"}×${c.height ?? "?"})`), zoom(h("img", { src: mediaSrc(f), alt: "actual", loading: "lazy" }), items, actualIdx)),
           h("figure", {}, h("figcaption", {}, "Difference (red)"), c.hasDiff ? zoom(h("img", { src: fileUrl(`console/files/${f.id}/diff`), alt: "diff", loading: "lazy" }), items, diffIdx) : h("p", { class: "small muted" }, "No diff image")))));
     }
@@ -226,7 +231,7 @@ function agentResults({ run, results, files }) {
     q.addEventListener("input", renderRows);
     statusSel.addEventListener("change", renderRows);
     renderRows();
-    out.push(h("div", { class: "row", style: "margin: 0 0 10px;" }, q, statusSel), table);
+    out.push(h("div", { class: "row mb10" }, q, statusSel), table);
   }
 
   const looseOther = files.filter((f) => !f.comparison && !isMedia(f) && !results.some((r) => r.files.includes(f.id)));
@@ -256,18 +261,18 @@ function checklist({ run, results, files }) {
     const set = (status) => action(async () => {
       await flushNotes(false);
       await api(`console/results/${r.id}`, { method: "PATCH", json: { status } });
-      await runView(run.id);
+      await runView(run.id, { preserveScroll: true });
     });
     const upload = h("input", { type: "file", accept: "image/*", "aria-label": "Attach a screenshot", disabled: !open, onchange: action(async (e) => {
       const file = e.target.files[0]; if (!file) return;
       const name = file.name.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^[^A-Za-z0-9]+/, "") || "screenshot.png";
       await api(`console/results/${r.id}/files?name=${encodeURIComponent(name)}`, { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
-      toast("Screenshot attached"); await runView(run.id);
+      toast("Screenshot attached"); await runView(run.id, { preserveScroll: true });
     }) });
     const mine = r.files.map((id) => byId[id]).filter(Boolean);
     return h("div", { class: "item" },
       h("div", {},
-        h("strong", { style: "font-size: 14px;" }, r.caseRef ? `${r.caseRef} · ${r.caseTitle || r.name}` : r.caseTitle || r.name),
+        h("strong", { class: "fs14" }, r.caseRef ? `${r.caseRef} · ${r.caseTitle || r.name}` : r.caseTitle || r.name),
         r.steps ? h("div", { class: "steps" }, r.steps) : null,
         r.expected ? h("div", { class: "expected small" }, h("strong", {}, "Expected: "), r.expected) : null,
         h("div", { class: "mt6" }, notes),

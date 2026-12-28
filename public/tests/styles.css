@@ -307,6 +307,16 @@ h3 {
 .mt6 { margin-top: 6px; }
 .mt8 { margin-top: 8px; }
 .mt10 { margin-top: 10px; }
+.mb10 { margin-bottom: 10px; }
+.mb12 { margin-bottom: 12px; }
+.mb16 { margin-bottom: 16px; }
+.my16 { margin: 16px 0 8px; }
+.gap16 { gap: 16px; }
+.fs14 { font-size: 14px; }
+.fs15 { font-size: 15px; }
+.fs16 { font-size: 16px; }
+.run-bar { background: var(--bloo-ink-2); padding: 12px 14px; border-radius: var(--bloo-radius-md); border: 1px solid var(--bloo-rule); }
+.toolbar-gap { margin: 14px 0 10px; }
 
 /* ---------------- Cards & Containers ---------------- */
 /* Rule 1 & 6: Panels in ink-alt with 1px rule border. Radius 4px. Hover adds signal border + glow and lifts 2px */
@@ -561,6 +571,11 @@ button.danger, .button.danger {
 button.danger:hover, .button.danger:hover {
   background: rgba(255, 107, 107, 0.15);
   border-color: #FF6B6B;
+}
+
+button.small, .button.small {
+  font-size: 11px;
+  padding: 5px 10px;
 }
 
 button:disabled, .button:disabled {

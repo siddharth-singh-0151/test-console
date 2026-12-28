@@ -25,8 +25,8 @@ export default route({
     try {
       const res = await env.DB.prepare(
         `UPDATE tc_cases SET baseline_key = ?, baseline_width = ?, baseline_height = ?, baseline_by = ?, baseline_at = ?, updated_at = ?
-         WHERE id = ? AND type = 'screenshot'`,
-      ).bind(key, size.width, size.height, user.email, now, now, c.id).run();
+         WHERE id = ? AND type = 'screenshot' AND baseline_key IS ?`,
+      ).bind(key, size.width, size.height, user.email, now, now, c.id, c.baseline_key).run();
       updated = res.meta.changes;
     } catch (err) {
       await env.BUCKET.delete(key);
@@ -34,7 +34,10 @@ export default route({
     }
     if (updated === 0) {
       await env.BUCKET.delete(key);
-      throw conflict("only screenshot-comparison cases have a baseline");
+      const latest = await getCase(env, c.id);
+      throw conflict(latest.type !== "screenshot"
+        ? "only screenshot-comparison cases have a baseline"
+        : "another baseline was saved at the same time; retry");
     }
     if (c.baseline_key) await env.BUCKET.delete(c.baseline_key);
     return json(caseOut(await getCase(env, c.id)));

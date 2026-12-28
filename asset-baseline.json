@@ -1,9 +1,9 @@
 {
-  "/tests/app-view.js": "e3bd889b9310a70dc44802f86817dfd27cde3abee30f085bb0e86cd8bbd9661b",
-  "/tests/app.js": "fe9c8aa17a10d557f6b8dfff6e8cef9bb251a5c2ac8027c27304c030087544a0",
+  "/tests/app-view.js": "5d2da099ab8c85279c9355aba7ebdf804d64f483e5cdbb06ba49fdfa788bbf07",
+  "/tests/app.js": "1ee964b1b2afab3c1f49a7604f06ba3de523f65d10b9ed71c21c6e969e226f89",
   "/tests/bloo-wordmark.svg": "19b60e427e02631ee9207c8f2b4fc57fe9e6319eb2cda748ce4564b17d6d7089",
-  "/tests/core.js": "5569c7c652dcfdd865c614c210f582c15982b8f159298b0e780a08814550d15e",
-  "/tests/index.html": "9a34aff9551e7c0b78c2c6943b368da06eff8a28496aaed942d80e71efe7629f",
-  "/tests/run-view.js": "bdd6cb1520a73fdc404a692f2a51e15950a7fa086bcdc343c3588c47c7859548",
-  "/tests/styles.css": "225fc7e8f0a224f1a29fc9647abe291a7701b80e93c9691f2095510d22893386"
+  "/tests/core.js": "77be50910f97b276f96562ea86bca8b2159b436d9927c17260e25f1ca9cc3059",
+  "/tests/index.html": "6685e04370481525a3ec4b616445061dce9f69e1ff4fff342d5f92672e2dd25b",
+  "/tests/run-view.js": "926b78ce3195c80c08419dcf683f7644516c1f10a121d63698188a0d0010bd34",
+  "/tests/styles.css": "b2dc9e1479aacf83c97005f0ba9fb184ed41ca4d8772f126a8c458bd1a551482"
 }

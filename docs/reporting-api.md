@@ -1,11 +1,11 @@
-# AT-08a reporting API v1.1 (draft for AT-08b review)
+# AT-08a reporting API v1.2 (draft for AT-08b review)
 
 | | |
 |---|---|
 | Status | Draft for review by AT-08b's lead. Becomes v1.0 when they sign off. |
 | Owner | AT-08a (siddharth.singh) |
 | Answers | AT-08b ↔ AT-08a API contract, draft v0.1 |
-| Date | 2026-11-25; v1.1 additions 2026-11-26 (section 1.1) |
+| Date | 2026-11-25; v1.1 additions 2026-11-26 (section 1.1); v1.2 addition 2026-12-23 (section 1.2) |
 | Schemas | [`reporting-api.openapi.yaml`](reporting-api.openapi.yaml) (OpenAPI 3.1). This page holds the rules; the OpenAPI file holds the exact shapes. |
 
 ## 1. Review of draft v0.1
@@ -67,6 +67,14 @@ that ignore the new fields keep working.
 5. **Earliest date for a working API.** _To be filled in by the AT-08a owner._ Until then,
    AT-08b can code against this page and the OpenAPI file.
 
+### 1.2 Additions in v1.2
+
+Additive again: everything that was valid before still is.
+
+| # | Addition | Why |
+|---|---|---|
+| 19 | New call `POST /v1/profiles/{profileId}/runs` (section 6.2): CI queues an agent run of one of its application's profiles with the application's build token. | A build can be tested as soon as it is reported, without waiting for a schedule or for a person to press Run now. |
+
 ## 2. Conventions
 
 - Every path starts with `/v1` under the base URL, written `$BASE` below.
@@ -85,13 +93,13 @@ that ignore the new fields keep working.
 |---|---|---|---|---|
 | Registration | `tcreg_…` | A person, in the console | `POST /v1/agents/register`, in the body | One use; expires 24 h after creation |
 | Agent | `tcagt_…` | Returned by registration | Every other agent call, as `Authorization: Bearer <token>` | Until the agent is revoked |
-| Build | `tcbld_…` | A person, in an application's settings | `POST /v1/builds`, as `Authorization: Bearer <token>` | Until revoked; works for one application only |
+| Build | `tcbld_…` | A person, in an application's settings | `POST /v1/builds` and (v1.2) `POST /v1/profiles/{profileId}/runs`, as `Authorization: Bearer <token>` | Until revoked; works for one application only |
 
 - Treat tokens as opaque. The prefixes exist so that leaked tokens are easy to spot in logs and
   secret scanners.
 - The console shows a token once, when it is created, and stores only its SHA-256 hash.
 - An agent token only works for the agent's own pool and for runs assigned to that agent.
-- A build token can't make agent calls, and an agent token can't report builds (403).
+- A build token can't make agent calls, and an agent token can't report builds or trigger runs (403).
 - Revoking an agent stops its token at once (401) and ends any run assigned to it with `error`.
 
 ## 4. Errors and what the client does
@@ -107,7 +115,7 @@ Every error has this body:
 | 400 | `invalid_request` | Bad JSON or a bad field; `message` names the field. | Don't resend the same request. Log it. |
 | 401 | `unauthorized` | Token missing, unknown, used, expired or revoked. | Agent: stop and alert (draft rule). SDK: report the error; don't retry. |
 | 403 | `forbidden` | Token is valid but not allowed here (wrong token kind, wrong pool). | Same as 401: it's a configuration error. |
-| 404 | `not_found` | Unknown run, or the run isn't assigned to this agent. | Drop the run and poll again. |
+| 404 | `not_found` | Unknown run, or the run isn't assigned to this agent. For a trigger (6.2): no such profile in the token's application. | Agent: drop the run and poll again. SDK: report the error. |
 | 409 | `conflict` | The run has ended (finished, timed out, revoked), or a build's `commit` doesn't match. | Drop the run and poll again. SDK: report the error. |
 | 413 | `too_large` | Over a limit in section 9. | Don't resend the same request. Shrink it or skip the file. |
 | 429 | `rate_limited` | Too many calls. | Retry after `Retry-After` seconds. |
@@ -138,11 +146,15 @@ Response 201:
 { "agentId": "agt_01", "agentToken": "tcagt_9f1…" }
 ```
 
-Errors: 400 bad field; 401 registration token unknown, already used or expired.
+Errors: 400 bad field; 401 registration token unknown, already used or expired; 429 too many
+registrations from one client IP address (wait `Retry-After` seconds).
 
 ### 5.2 Poll for a run: `GET /v1/agents/runs/next?pool=default`
 
 `pool` is optional. If given, it must be the pool the agent registered with (403 otherwise).
+`pollToken` is optional (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, 400 if malformed): if a `runs/next`
+response is lost in transit, retrying with the same `pollToken` replays the already-assigned run
+instead of ending it as abandoned work.
 
 Response 200 when a run is waiting. The run is now assigned to this agent.
 
@@ -187,8 +199,9 @@ Response 204: nothing to run. Poll again in 10 seconds.
 Rules:
 
 - Oldest queued run in the pool first. Each run goes to one agent only.
-- An agent runs one run at a time. Polling means "I'm idle": if a run is still assigned to the
-  agent when it polls, that run ends with `error`. Post results before polling again.
+- An agent runs one run at a time. Polling without a matching `pollToken` means "I'm idle": if a
+  run is still assigned to the agent when it polls, that run ends with `error`. Post results
+  before polling again (or retry a lost poll response with the same `pollToken`).
 
 ### 5.3 Heartbeat: `POST /v1/agents/heartbeat`
 
@@ -335,13 +348,59 @@ Authorization: the application's build token.
   test, or line coverage below 80% (`coveredLines / changedLines`). Gap is a quality lens, so it
   overlaps the untested state by design.
 - Posting the same `buildId` again adds components or replaces them by `name`, so separate CI
-  jobs can each report their own. The `commit` must match the first report (409 otherwise).
+  jobs can each report their own. The `commit` must match the first report (409 otherwise). This
+  holds when two jobs report a new build at the same moment: if their commits differ, one
+  succeeds, the other gets 409, and nothing from the second is stored.
 
 Response 201 `{ "ok": true }` for a new build; 200 `{ "ok": true }` when an existing build was
 updated. Treat any 2xx as success.
 
 Errors: 400 (including `coveredLines` without or above `changedLines`); 401/403; 409 commit
 mismatch; 413 body over 10 MB, more than 500 components or more than 10,000 tests.
+
+### 6.2 Trigger a run (v1.2): `POST /v1/profiles/{profileId}/runs`
+
+Authorization: the application's build token. Queues an agent run of one of that application's
+run profiles, for example from CI once a build is reported. Send `{}` for the defaults: a request
+without a JSON body is refused (400).
+
+```json
+{ "ref": "release/9.4", "buildId": "build_42", "targetUrl": "https://pr-123.example.cloud" }
+```
+
+Every field is optional:
+
+- `ref`: the branch or tag to test. `commit`: the exact commit to test (7–64 hexadecimal
+  characters). Send one of them, not both (400). With neither, the application's default branch
+  is tested. A `ref` is up to 200 characters from `A–Z a–z 0–9 . _ / -`, starts with a letter or
+  digit and has no `..`. Anything else is refused (400), because the agent passes it to `git`.
+- `pool`: the agent pool, as in 5.1. Absent, `""` or `null` means `default`.
+- `buildId`: ties the run to a build, in the format of 6.1. It isn't checked against the
+  builds reported so far.
+- `targetUrl`: the site under test, an `http` or `https` address without a user name or
+  password. Without it, the application's own site is used.
+
+The caller never chooses what runs. The repository is always the application's, and the command,
+test paths and timeout always come from the profile.
+
+Response 201:
+
+```json
+{ "runId": "run_1", "status": "queued" }
+```
+
+The run goes to the next agent in the pool that polls (5.2).
+
+- `profileId` must belong to the token's application. Another application's profile gets the
+  same 404 as a profile that doesn't exist.
+- At most 20 triggers per minute per build token (429 with `Retry-After`).
+- Agents are shared by all applications. A build token limits which application's profiles and
+  repository can be run, not which agents run them.
+- There is no call yet to read a run's result from CI: use the console.
+
+Errors: 400 (a bad field, `ref` together with `commit`, no JSON body, or an application with no
+repository URL); 401; 403 (an agent token); 404 (no such profile in the token's application);
+413 (body over 16 KB); 429.
 
 ## 7. Console and operator calls
 
@@ -380,7 +439,7 @@ This section explains behaviour AT-08b doesn't implement but may want to rely on
   is too large to compare, or there is no approved baseline yet. A person can approve the new
   screenshot as the baseline from the run detail.
 - **Coverage.** A case counts as automated once any agent result has linked to it, as partial
-  while it is an automated case no result has linked to, and as manual otherwise. Each case also
+  (the console shows that as "no result") while it is an automated case no result has linked to, and as manual otherwise. Each case also
   keeps its last result from the newest finished run.
 - **Run status.** `error` if the agent reported `error` or the server ended the run. Otherwise
   `failed` if the agent reported `failed` or any case result failed (a screenshot over its
@@ -407,6 +466,8 @@ This section explains behaviour AT-08b doesn't implement but may want to rely on
 | Comparison screenshot | PNG, 10 MB, 4 megapixels (for example 1920 × 2080) | Stored but not compared; the case fails with the reason |
 | Components per build | 500 | 413 |
 | Tests per build, all components | 10,000 | 413 |
+| Trigger call body (v1.2) | 16 KB | 413 |
+| Trigger calls per build token (v1.2) | 20 per minute | 429 |
 
 Limits may be raised later; they won't be lowered within v1.
 
@@ -444,6 +505,10 @@ curl -sS -X POST "$BASE/v1/runs/$RUN_ID/results" -H "Authorization: Bearer $AGEN
 # From CI: report a build with the application's build token.
 curl -sS -X POST "$BASE/v1/builds" -H "Authorization: Bearer $BUILD_TOKEN" \
   -H 'Content-Type: application/json' --data-binary @build.json
+
+# From CI: queue a run of a profile (v1.2). Send {} for the defaults.
+curl -sS -X POST "$BASE/v1/profiles/$PROFILE_ID/runs" -H "Authorization: Bearer $BUILD_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"ref":"release/9.4","buildId":"build_42"}'
 ```
 
 ## 11. Open items

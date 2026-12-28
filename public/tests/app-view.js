@@ -23,7 +23,7 @@ export async function appView(appId, tab) {
     breadcrumb(h("a", { href: "#/" }, "Applications"), h("span", {}, app.name)),
     h("div", { class: "eyebrow" }, "APPLICATION"),
     h("h1", {}, app.name),
-    h("div", { class: "row small muted mt6", style: "gap: 16px;" },
+    h("div", { class: "row small muted mt6 gap16" },
       app.repoUrl ? h("span", { class: "mono" }, `repo: ${app.repoUrl}${app.defaultRef ? ` @ ${app.defaultRef}` : ""}`) : h("span", { class: "mono" }, "no repository"),
       app.targetUrl ? h("span", { class: "mono" }, `site: ${app.targetUrl}`) : null,
       app.owner ? h("span", {}, `owner: ${app.owner}`) : null),
@@ -43,7 +43,7 @@ async function casesTab(app) {
   const groupsEl = h("div");
   let filtered = [];
   let groupNames = [];
-  const toolbar = h("div", { class: "row small muted", style: "margin: 14px 0 10px;" },
+  const toolbar = h("div", { class: "row small muted toolbar-gap" },
     countEl,
     h("span", { class: "spacer" }),
     h("button", { type: "button", onclick: () => { touch(); for (const k of groupNames) open.add(k); render(); } }, "Expand all"),
@@ -167,7 +167,7 @@ async function casesTab(app) {
     const share = (n) => (t.cases ? `${Math.round((n / t.cases) * 100)}%` : "0%");
     summary.replaceChildren(
       h("div", { class: "row" },
-        h("strong", { style: "font-size: 15px;" }, `${(t.cases || 0).toLocaleString()} cases`),
+        h("strong", { class: "fs15" }, `${(t.cases || 0).toLocaleString()} cases`),
         h("span", {}, badge("automated"), ` ${t.automated} (${share(t.automated)})`),
         h("span", {}, coverageBadge("partial"), ` ${t.partial}`),
         h("span", {}, badge("manual"), ` ${t.manual}`),
@@ -356,7 +356,7 @@ async function profilesTab(app) {
     const ref = h("input", { placeholder: app.defaultRef || "default branch", size: 12, "aria-label": "Branch" });
     const site = h("input", { placeholder: app.targetUrl || "site address (optional)", size: 28, "aria-label": "Site under test" });
     const runAgent = h("button", { class: "primary", onclick: action(async () => {
-      const run = await api(`console/profiles/${p.id}/runs`, { method: "POST", json: { kind: "agent", pool: pool.value, ref: ref.value || null, targetUrl: site.value.trim() || null } });
+      const run = await api(`console/profiles/${p.id}/runs`, { method: "POST", json: { kind: "agent", pool: pool.value.trim() || "default", ref: ref.value || null, targetUrl: site.value.trim() || null } });
       location.hash = `#/runs/${run.id}`;
     }) }, "Run on an agent");
     const runManual = h("button", { disabled: !p.manualCases, onclick: action(async () => {
@@ -387,7 +387,7 @@ async function profilesTab(app) {
       
     return h("div", { class: "card" },
       h("div", { class: "row" },
-        h("strong", { style: "font-size: 16px;" }, p.name),
+        h("strong", { class: "fs16" }, p.name),
         h("span", { class: "tag" }, p.kind),
         h("span", { class: "small muted" }, what, " · ", runner, ` · timeout ${p.timeoutMinutes} min · ${p.automatedCases} automated, ${p.manualCases} manual`),
         h("span", { class: "spacer" }),
@@ -397,7 +397,7 @@ async function profilesTab(app) {
           await api(`console/profiles/${p.id}`, { method: "DELETE" }); await reload();
         }) }, "Delete")),
       editBox,
-      h("div", { class: "row mt8", style: "background: var(--bloo-ink-2); padding: 12px 14px; border-radius: var(--bloo-radius-md); border: 1px solid var(--bloo-rule);" },
+      h("div", { class: "row mt8 run-bar" },
         runAgent, "pool", pool, "branch", ref, "site", site, runManual),
       h("h3", {}, "Schedules"),
       mine.length ? tbl(["Cron (UTC)", "Pool", "Branch", "Next run", "Last run", ""],
@@ -412,7 +412,7 @@ async function profilesTab(app) {
             field("Agent pool", h("input", { name: "pool", value: s.pool, size: 10 })),
             field("Branch", h("input", { name: "ref", value: s.ref || "", placeholder: app.defaultRef || "default", size: 10 })),
             h("button", {}, "Save"),
-            h("button", { type: "button", onclick: () => { editRow.hidden = true; } }, "Cancel"));
+            h("button", { type: "button", onclick: () => { form.reset(); editRow.hidden = true; } }, "Cancel"));
           const editRow = h("tr", { hidden: true }, h("td", { colspan: 6 }, form));
           const row = h("tr", {},
             h("td", { class: "mono" }, s.cron),
@@ -450,7 +450,7 @@ export function countsLine(c = {}) {
 
 async function runsTab(app) {
   const statusSel = h("select", { "aria-label": "Filter by status" },
-    [["", "All statuses"], ["passed", "Passed"], ["failed", "Failed"], ["running", "Running"], ["queued", "Queued"], ["error", "Error"], ["cancelled", "Cancelled"]].map(([v, l]) => h("option", { value: v }, l)));
+    [["", "All statuses"], ["passed", "Passed"], ["failed", "Failed"], ["skipped", "Skipped"], ["running", "Running"], ["queued", "Queued"], ["error", "Error"]].map(([v, l]) => h("option", { value: v }, l)));
   const kindSel = h("select", { "aria-label": "Filter by kind" },
     [["", "All kinds"], ["agent", "Agent"], ["manual", "Manual"]].map(([v, l]) => h("option", { value: v }, l)));
   const table = tbl(["Started", "Profile", "Kind", "Trigger", "Status", "Results", "Agent", "Took"]);
@@ -495,7 +495,7 @@ async function runsTab(app) {
   kindSel.addEventListener("change", renderRuns);
   more.addEventListener("click", action(load));
   await load();
-  return [allRuns.length ? h("div", { class: "row", style: "margin: 0 0 10px;" }, statusSel, kindSel) : null, wrap, more];
+  return [allRuns.length ? h("div", { class: "row mb10" }, statusSel, kindSel) : null, wrap, more];
 }
 
 async function buildsTab(app) {
@@ -528,7 +528,7 @@ async function buildsTab(app) {
   q.addEventListener("input", renderBuilds);
   branchSel.addEventListener("change", renderBuilds);
   renderBuilds();
-  return [h("div", { class: "row", style: "margin: 0 0 10px;" }, q, branches.length ? branchSel : null), wrap];
+  return [h("div", { class: "row mb10" }, q, branches.length ? branchSel : null), wrap];
 }
 
 const GAP_LABELS = { no_tests: "no tests", failing: "failing", only_skipped: "only skipped", low_coverage: "low coverage" };
@@ -575,10 +575,26 @@ async function settingsTab(app) {
     
   const { tokens } = await api(`console/applications/${app.id}/build-tokens`);
   const shown = h("div");
+  const tokensWrap = h("div");
+  const renderTokens = (list) => {
+    tokensWrap.replaceChildren(list.length ? tbl(["Name", "Created", "Last used", ""],
+      list.map((t) => h("tr", {},
+        h("td", {}, t.name),
+        h("td", {}, when(t.createdAt), h("div", { class: "small muted" }, t.createdBy)),
+        h("td", {}, when(t.lastUsedAt)),
+        h("td", {}, t.revokedAt ? badge("revoked") : h("button", { class: "danger", onclick: action(async () => {
+          if (!confirm(`Revoke ${t.name}?`)) return;
+          await api(`console/build-tokens/${t.id}/revoke`, { method: "POST" }); await reload();
+        }) }, "Revoke")))), { class: "mt10" }) : "");
+  };
+  renderTokens(tokens);
+
   const newTok = h("form", { class: "inline", onsubmit: action(async (e) => {
     const t = await api(`console/applications/${app.id}/build-tokens`, { method: "POST", json: formData(e.target) });
     shown.replaceChildren(secretBox(`Build token "${t.name}" (shown once)`, t.buildToken, "Store it as a CI secret. It only works for this application."));
     e.target.reset();
+    const latest = await api(`console/applications/${app.id}/build-tokens`);
+    renderTokens(latest.tokens);
   }) },
     field("Name", h("input", { name: "name", required: true, placeholder: "GitHub Actions" })),
     h("button", { class: "primary" }, "New build token"));
@@ -592,16 +608,7 @@ async function settingsTab(app) {
   return [
     h("div", { class: "card" }, edit),
     h("h2", {}, "Build tokens"),
-    h("div", { class: "card" }, newTok, shown,
-      tokens.length ? tbl(["Name", "Created", "Last used", ""],
-        tokens.map((t) => h("tr", {},
-          h("td", {}, t.name),
-          h("td", {}, when(t.createdAt), h("div", { class: "small muted" }, t.createdBy)),
-          h("td", {}, when(t.lastUsedAt)),
-          h("td", {}, t.revokedAt ? badge("revoked") : h("button", { class: "danger", onclick: action(async () => {
-            if (!confirm(`Revoke ${t.name}?`)) return;
-            await api(`console/build-tokens/${t.id}/revoke`, { method: "POST" }); await reload();
-          }) }, "Revoke")))), { class: "mt10" }) : null),
+    h("div", { class: "card" }, newTok, shown, tokensWrap),
     h("h2", {}, "Delete"),
     h("div", { class: "card" },
       h("p", { class: "small muted" }, "Deletes every case, profile, schedule, run, build and file of this application."),

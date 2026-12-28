@@ -14,7 +14,11 @@ export default route({
     if (f.run_kind !== "manual" || f.run_status !== "running") {
       throw conflict("only an attachment on an open manual run can be deleted");
     }
-    await env.DB.prepare("DELETE FROM tc_artifacts WHERE id = ?").bind(f.id).run();
+    const res = await env.DB.prepare(
+      `DELETE FROM tc_artifacts WHERE id = ?
+       AND EXISTS (SELECT 1 FROM tc_runs WHERE id = tc_artifacts.run_id AND kind = 'manual' AND status = 'running')`,
+    ).bind(f.id).run();
+    if (res.meta.changes === 0) throw conflict("only an attachment on an open manual run can be deleted");
     const keys = [f.r2_key, f.diff_key].filter((k): k is string => Boolean(k));
     if (keys.length) await env.BUCKET.delete(keys);
     return ok();
