@@ -81,11 +81,22 @@ export function action(fn) {
 
 export const badge = (status) => h("span", { class: `badge ${status}` }, String(status).replace(/_/g, " "));
 
+/**
+ * What each coverage state is called on screen. The internal names (automated, partial, manual) stay
+ * as they are: they are the API field names, the CSV values and the CSS classes. "partial" is a case
+ * that should be automated but that no test has reported a result for yet, so it is not half-tested.
+ * The legend in app-view.js (renderSummary) describes these states in words: update it with this.
+ */
+export const COVERAGE_LABELS = { automated: "automated", partial: "no result", manual: "manual" };
+
+/** A coverage badge: the same class as badge() (colours come from .badge.<state>), with the on-screen label. */
+export const coverageBadge = (state) => h("span", { class: `badge ${state}` }, COVERAGE_LABELS[state] ?? String(state).replace(/_/g, " "));
+
 /** A stacked bar of automated, partial and manual cases. Widths go through CSSOM, not style="". */
 export function coverageBar(s, variant = "") {
   const total = (s.automated || 0) + (s.partial || 0) + (s.manual || 0);
   const autoPct = total ? Math.round(((s.automated || 0) / total) * 100) : 0;
-  const label = `${s.automated || 0} automated (${autoPct}%), ${s.partial || 0} partial, ${s.manual || 0} manual`;
+  const label = `${s.automated || 0} ${COVERAGE_LABELS.automated} (${autoPct}%), ${s.partial || 0} ${COVERAGE_LABELS.partial}, ${s.manual || 0} ${COVERAGE_LABELS.manual}`;
   const bar = h("span", { class: `covbar ${variant}`, role: "img", "aria-label": label, title: label });
   for (const k of ["automated", "partial", "manual"]) {
     if (!s[k]) continue;

@@ -24,7 +24,7 @@ export default route({
       ).bind(app.id, before, before, cursor.rowid, limit).all<Record<string, unknown>>()
       : await env.DB.prepare(
         `SELECT r.*, a.name AS agent_name FROM tc_runs r LEFT JOIN tc_agents a ON a.id = r.agent_id
-         WHERE r.application_id = ? AND r.created_at < ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`,
+         WHERE r.application_id = ? AND r.created_at ${beforeId ? "<=" : "<"} ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`,
       ).bind(app.id, before, limit).all<Record<string, unknown>>();
     const ids = runs.results.map((r) => String(r.id));
     const counts: Record<string, Record<string, number>> = {};

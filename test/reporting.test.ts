@@ -37,6 +37,9 @@ describe("register", () => {
   });
 
   it("rate limits registration per IP and returns 429 with Retry-After", async () => {
+    // Avoid straddling a 60 s fixed-window boundary inside workerd.
+    const rem = 60_000 - (Date.now() % 60_000);
+    if (rem < 5000) await new Promise((r) => setTimeout(r, rem + 50));
     const attempt = async () => {
       const registrationToken = await seedRegistrationToken();
       return postJson("/v1/agents/register", { registrationToken, name: "a", os: "linux", pool: "default" });

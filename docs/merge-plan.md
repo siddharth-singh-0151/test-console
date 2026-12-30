@@ -135,7 +135,7 @@ These matter most for criterion 3. They follow the AT-08a spec:
 
 | Check | Result |
 |---|---|
-| Unit and API tests in the Workers runtime | 88 pass: the 57 carried over from the test console and 31 for the merged features |
+| Unit and API tests in the Workers runtime | 109+ pass across `lib.test.ts`, `console.test.ts`, `reporting.test.ts`, and `merged.test.ts` |
 | Browser acceptance test in Chrome (`npm run e2e`), against `./start.sh` | Passes in about 1 minute. It covers: catalogue and CSV import; the coverage view; a screenshot case; simple, comprehensive and test-path profiles; a manual run showing expected results; an agent run linking results by case ID, with checks, logs and the site address; baseline approval; a diff failure; live output; a schedule; case history; filters; CSV export; build tokens |
 | Reporting API | OpenAPI 1.1 file valid. All 7 JSON examples in the spec match their schemas. Bodies from the PDF draft and from AT-08b's current agent still validate. 20 of 20 contract checks pass, 10 of them against the running console |
 | Synapse's real catalogue | All 23 files, 2,583 cases, imported in 1.5 seconds; re-importing changes nothing. Types: 2,524 Playwright, 16 other automated, 43 manual |

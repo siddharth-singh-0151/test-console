@@ -42,6 +42,7 @@ from anything below.
    - `POST /tests/api/v1/agents/heartbeat`
    - `POST /tests/api/v1/runs/*` (results and artifacts)
    - `POST /tests/api/v1/builds`
+   - `POST /tests/api/v1/profiles/*/runs` (CI trigger; checks a build token itself)
 
    Every other `/tests/api/...` call (including `GET /v1/agents`, `POST /v1/agents/*/revoke`
    and `GET /v1/builds/*`) needs the Bloo Tools sign-in and the access page's permission.

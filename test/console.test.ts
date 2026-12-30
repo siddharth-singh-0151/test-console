@@ -173,6 +173,25 @@ describe("profiles, run now and the agent", () => {
     const history = (await body(await consoleCall(`/console/applications/${app.id}/runs`))).runs as J[];
     expect(history.map((r) => [r.id, r.status])).toEqual([[fullRun.id, "error"], [run.id, "passed"]]);
     expect(history[1]!.counts).toEqual({ passed: 1 });
+
+    // Exercise GET application, GET run log, PATCH/DELETE profile and DELETE schedule.
+    expect((await body(await consoleCall(`/console/applications/${app.id}`)))).toMatchObject({ id: app.id, defaultRef: "main" });
+    expect((await consoleCall("/console/applications/app_nope")).status).toBe(404);
+    expect((await consoleCall(`/console/runs/${fullRun.id}/log`)).status).toBe(404);
+    const loggedRun = await created(`/console/profiles/${smoke.id}/runs`, { kind: "agent", pool: "pool-run" });
+    await agentGet("/v1/agents/runs/next", agent.agentToken);
+    await postJson(`/v1/runs/${loggedRun.id}/results`, results([], { log: "hello run log" }), agent.agentToken);
+    const logRes = await consoleCall(`/console/runs/${loggedRun.id}/log`);
+    expect(logRes.status).toBe(200);
+    expect(await logRes.text()).toBe("hello run log");
+
+    const updatedProfile = await body(await consoleCall(`/console/profiles/${smoke.id}`, "PATCH", { name: "Smoke v2", timeoutMinutes: 45 }));
+    expect(updatedProfile).toMatchObject({ name: "Smoke v2", timeoutMinutes: 45 });
+    const sch = await created(`/console/profiles/${smoke.id}/schedules`, { cron: "0 3 * * *" });
+    expect((await consoleCall(`/console/schedules/${sch.id}`, "DELETE")).status).toBe(200);
+    expect((await consoleCall(`/console/schedules/${sch.id}`, "DELETE")).status).toBe(404);
+    expect((await consoleCall(`/console/profiles/${smoke.id}`, "DELETE")).status).toBe(200);
+    expect((await consoleCall(`/console/profiles/${smoke.id}`, "DELETE")).status).toBe(404);
   });
 
   it("runs list handles >100 runs within D1 param limits and paginates same-second runs via beforeId", async () => {
@@ -206,6 +225,11 @@ describe("profiles, run now and the agent", () => {
     const last2 = page2[49]!;
     const page3 = (await body(await consoleCall(`/console/applications/${app.id}/runs?limit=50&before=${encodeURIComponent(String(last2.createdAt))}&beforeId=${last2.id}`))).runs as J[];
     expect([...page1, ...page2, ...page3].map((r) => r.id)).toEqual(all.map((r) => r.id));
+
+    // If the cursor run is deleted, paging still includes the remaining same-second runs (instead of jumping past ts).
+    const afterDelete = (await body(await consoleCall(`/console/applications/${app.id}/runs?limit=50&before=${encodeURIComponent(String(last1.createdAt))}&beforeId=run_deleted_missing`))).runs as J[];
+    expect(afterDelete).toHaveLength(50);
+    expect(afterDelete[0]!.createdAt).toBe(last1.createdAt);
   });
 
   it("a person completes a manual-check run in the UI", async () => {
@@ -425,6 +449,11 @@ describe("schedules and the cron sweep", () => {
     const edited = await body(await consoleCall(`/console/schedules/${sch.id}`, "PATCH", { cron: "30 6 * * *", pool: "daytime", ref: "release" }));
     expect(edited).toMatchObject({ cron: "30 6 * * *", pool: "daytime", ref: "release" });
     expect(edited.nextRunAt).not.toBe(sch.nextRunAt); // recomputed from the new cron
+    // Updating only pool/ref preserves an already-pending nextRunAt (pause afterwards so later cron tests don't pick it up).
+    await env.DB.prepare("UPDATE tc_schedules SET next_run_at = '2026-12-01T02:00:00Z' WHERE id = ?").bind(sch.id).run();
+    const poolOnly = await body(await consoleCall(`/console/schedules/${sch.id}`, "PATCH", { pool: "fast" }));
+    expect(poolOnly).toMatchObject({ pool: "fast", nextRunAt: "2026-12-01T02:00:00Z" });
+    await consoleCall(`/console/schedules/${sch.id}`, "PATCH", { enabled: false });
     expect((await consoleCall(`/console/schedules/${sch.id}`, "PATCH", { cron: "bad cron" })).status).toBe(400);
   });
 

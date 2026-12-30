@@ -1,4 +1,4 @@
-import { action, api, view, badge, coverageBar, field, formData, h, metricCard, mount, secretBox, tbl, toast, when } from "./core.js";
+import { action, api, view, badge, COVERAGE_LABELS, coverageBar, field, formData, h, metricCard, mount, secretBox, tbl, toast, when } from "./core.js";
 import { appView, caseView, buildView } from "./app-view.js";
 import { runView, stopRefresh } from "./run-view.js";
 
@@ -82,7 +82,7 @@ async function appsView() {
         h("div", { class: "small" }, `${total} cases`, total ? ": " : "",
           Object.entries(a.caseCounts).map(([t, n]) => `${n} ${typeNames[t] || t}`).join(", ")),
         total ? h("div", { class: "row small mt6" }, coverageBar(a.coverage),
-          `${a.coverage.automated} automated · ${a.coverage.partial} partial · ${a.coverage.manual} manual`,
+          `${a.coverage.automated} ${COVERAGE_LABELS.automated} · ${a.coverage.partial} ${COVERAGE_LABELS.partial} · ${a.coverage.manual} ${COVERAGE_LABELS.manual}`,
           a.coverage.failing ? h("span", {}, badge("failed"), ` ${a.coverage.failing}`) : null) : null,
         a.targetUrl ? h("div", { class: "small muted mono" }, `site ${a.targetUrl}`) : null,
         h("div", { class: "small muted mt6" }, a.lastRun ? `Last run ${when(a.lastRun.createdAt)} · ${a.lastRun.profileName}` : "No runs yet"),
@@ -229,13 +229,13 @@ async function appsView() {
     h("div", { class: "metrics-row" },
       metricCard("Applications", applications.length, "Managed test targets"),
       metricCard("Total Cases", totalCases, `${totalAutomated} automated`),
-      metricCard("Automation Rate", autoRate, `${totalPartial} partial · ${totalManual} manual`),
+      metricCard("Automation Rate", autoRate, `${totalPartial} ${COVERAGE_LABELS.partial} · ${totalManual} ${COVERAGE_LABELS.manual}`),
       metricCard("Test Types", "3 Supported", "Playwright · Screenshot · Manual")),
     h("div", { class: "eyebrow" }, "ENGINEERING · ASSURANCE & TESTING"),
     h("h1", {}, "Applications"),
     h("p", { class: "lede muted" }, "Each application under test has its own cases, run profiles, schedules and run history."),
     dev && applications.length < 2 ? seedBanner : null,
-    h("div", { class: "row", style: "margin: 16px 0 8px;" }, searchInput, h("span", { class: "spacer" }), dev && applications.length >= 2 ? seedBtn : null),
+    h("div", { class: "row my16" }, searchInput, h("span", { class: "spacer" }), dev && applications.length >= 2 ? seedBtn : null),
     appGrid,
     h("h2", {}, "Add an application"),
     h("div", { class: "card" }, form));
@@ -249,6 +249,20 @@ async function agentsView() {
   
   const onlineCount = agents.filter((a) => a.status === "online").length;
   const pools = new Set(agents.map((a) => a.pool)).size;
+  const tokensCard = metricCard("Tokens Created", tokens.length, "Registration keys");
+  const tokensWrap = h("div");
+  const renderTokens = (list) => {
+    const valEl = tokensCard.querySelector(".metric-val");
+    if (valEl) valEl.textContent = String(list.length);
+    tokensWrap.replaceChildren(list.length ? tbl(["Created", "By", "Note", "State", "Agent"],
+      list.map((t) => h("tr", {},
+        h("td", {}, when(t.createdAt)),
+        h("td", {}, t.createdBy),
+        h("td", {}, t.note || "—"),
+        h("td", {}, badge(t.state)),
+        h("td", {}, t.agentName || "—"))), { class: "mt10" }) : "");
+  };
+  renderTokens(tokens);
 
   const newToken = h("form", { class: "inline", onsubmit: action(async (e) => {
     const t = await api("console/registration-tokens", { method: "POST", json: formData(e.target) });
@@ -262,6 +276,8 @@ async function agentsView() {
         h("strong", { class: "small" }, "Or via curl:"),
         h("pre", {}, `curl -sS -X POST "${base}/v1/agents/register" -H 'Content-Type: application/json' \\\n  -d '{"registrationToken":"${t.registrationToken}","name":"linux-01","os":"linux","pool":"default"}'`)));
     e.target.reset();
+    const latest = await api("console/registration-tokens");
+    renderTokens(latest.tokens);
   }) },
     field("Note", h("input", { name: "note", placeholder: "who or which machine", size: 30 })),
     h("button", { class: "primary" }, "New registration token"));
@@ -298,20 +314,14 @@ async function agentsView() {
   mount(
     h("div", { class: "metrics-row" },
       metricCard("Total Agents", agents.length, `${onlineCount} currently online`),
-      metricCard("Agent Pools", pools || "default", "Distributed workers"),
-      metricCard("Tokens Created", tokens.length, "Registration keys")),
+      metricCard("Agent Pools", pools, "Distributed workers"),
+      tokensCard),
     h("div", { class: "eyebrow" }, "INFRASTRUCTURE · WORKER POOLS"),
     h("h1", {}, "Agents"),
     h("p", { class: "lede muted" }, "AT-08b agents pick up runs from their pool. An agent is offline after 2 minutes without a call. Agents use the reporting API at ", h("span", { class: "mono" }, base), "."),
-    agents.length ? h("div", { class: "row", style: "margin: 0 0 10px;" }, q, statusSel) : null,
+    agents.length ? h("div", { class: "row mb10" }, q, statusSel) : null,
     agentsWrap,
     h("h2", {}, "Register an agent"),
     h("div", { class: "card" }, newToken, created),
-    tokens.length ? tbl(["Created", "By", "Note", "State", "Agent"],
-      tokens.map((t) => h("tr", {},
-        h("td", {}, when(t.createdAt)),
-        h("td", {}, t.createdBy),
-        h("td", {}, t.note || "—"),
-        h("td", {}, badge(t.state)),
-        h("td", {}, t.agentName || "—"))), { class: "mt10" }) : null);
+    tokensWrap);
 }

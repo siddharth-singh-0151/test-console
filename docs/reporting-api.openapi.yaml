@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AT-08a test console reporting API
-  version: 1.1.0-draft
+  version: 1.2.0-draft
   summary: The calls the AT-08b agent and SDK make to the Bloo Tools test console.
   description: |
     Draft for review by AT-08b's lead. The rules (tokens, retries, limits, how the console
@@ -64,6 +64,11 @@ paths:
           required: false
           description: Must be the pool the agent registered with (403 otherwise).
           schema: { $ref: '#/components/schemas/PoolName' }
+        - name: pollToken
+          in: query
+          required: false
+          description: Optional idempotency key (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`). Retrying a lost poll with the same `pollToken` replays the already-assigned run instead of ending it.
+          schema: { type: string, minLength: 1, maxLength: 128 }
       responses:
         '200':
           description: A run, now assigned to this agent.
@@ -84,6 +89,7 @@ paths:
                 timeoutMinutes: 60
         '204':
           description: Nothing to run. Poll again in 10 seconds.
+        '400': { $ref: '#/components/responses/InvalidRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -265,6 +271,50 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '5XX': { $ref: '#/components/responses/ServerError' }
 
+  /v1/profiles/{profileId}/runs:
+    parameters:
+      - name: profileId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Id' }
+    post:
+      tags: [sdk]
+      operationId: triggerRun
+      summary: (v1.2) Queue an agent run of one of the application's run profiles.
+      description: |
+        Authorization is the application's build token. The profile must belong to that
+        application; another application's profile answers 404, like an unknown one. The
+        repository always comes from the application, and the command, test paths and timeout
+        from the profile: the caller only picks the ref or commit, pool, build and target URL.
+        Send {} for the defaults. Agents are shared by all applications, so a build token limits
+        which profiles and repository can be run, not which agents run them. At most 20 calls
+        per minute per build token (429).
+      security: [ { buildToken: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TriggerRunRequest' }
+            example: { ref: release/9.4, buildId: build_42 }
+      responses:
+        '201':
+          description: Queued. The next agent in the pool that polls takes it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TriggerRunResponse' }
+              example: { runId: run_1, status: queued }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No such profile in the token's application.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '5XX': { $ref: '#/components/responses/ServerError' }
+
   /v1/builds/{buildId}:
     get:
       tags: [console]
@@ -286,6 +336,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Build' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
@@ -622,6 +673,7 @@ components:
         buildId: { $ref: '#/components/schemas/BuildId' }
         applicationId: { $ref: '#/components/schemas/Id' }
         commit: { type: string }
+        branch: { type: string, nullable: true, description: Optional branch the build was produced for. }
         createdAt: { $ref: '#/components/schemas/Timestamp' }
         updatedAt: { $ref: '#/components/schemas/Timestamp' }
         components:
@@ -650,6 +702,39 @@ components:
         components:
           - { name: auth, changed: true, state: tested, gap: null, tests: [ { name: login works, status: passed } ], changedLines: 120, coveredLines: 108, changedFiles: [worker/auth.js] }
           - { name: billing, changed: true, state: untested, gap: no_tests, tests: [] }
+
+    TriggerRunRequest:
+      type: object
+      description: |
+        Every field is optional; send {} for the defaults. Send ref or commit, not both (400).
+        The server also treats "" and null as absent for ref, commit, pool and buildId.
+      properties:
+        ref:
+          type: string
+          maxLength: 200
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._/-]*$'
+          description: Branch or tag to test. Must not contain "..". Absent means the application's default branch.
+        commit:
+          type: string
+          pattern: '^[0-9a-fA-F]{7,64}$'
+          description: The exact commit to test.
+        pool:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,31}$'
+          description: The agent pool. Absent means default.
+        buildId: { $ref: '#/components/schemas/BuildId' }
+        targetUrl:
+          type: string
+          format: uri
+          maxLength: 500
+          description: The site under test, an http or https address without a user name or password. Absent means the application's own.
+
+    TriggerRunResponse:
+      type: object
+      required: [runId, status]
+      properties:
+        runId: { $ref: '#/components/schemas/Id' }
+        status: { type: string, enum: [queued] }
 
     AgentList:
       type: object
